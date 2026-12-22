@@ -1,0 +1,33 @@
+{
+  "name": "opencode-gemini-enterprise-auth",
+  "version": "0.1.0",
+  "description": "Magpie/OpenCode provider plugin for Google Gemini Enterprise (TH-AI Passport) via direct Discovery Engine streaming",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src/**/*.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "gemini-enterprise",
+    "th-ai"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "bun test"
+  },
+  "engines": {
+    "magpie": ">=0.1.5538"
+  },
+  "magpie": {
+    "maxConcurrency": 4
+  }
+}
