@@ -132,6 +132,19 @@ hermes -m gemini-enterprise/gemini-4-argon
 
 ---
 
+## 🪶 Magpie / OpenCode Plugin
+
+This repository also includes a native Bun plugin that connects Magpie/OpenCode directly to Gemini Enterprise through Discovery Engine streaming. It runs without the Python bridge daemon and discovers enabled models from the authenticated TH-AI Passport portal, with a built-in catalog as fallback.
+
+- [Plugin README and setup instructions](magpie-plugin/README.md)
+- Install from a local checkout: `magpie plugin add ./magpie-plugin`
+- Sign in: `magpie plugin login gemini-enterprise`
+- Run its test suite: `cd magpie-plugin && bun test`
+
+The Python bridge and the Magpie plugin are separate integrations; choose the plugin when you want a native Magpie/OpenCode provider.
+
+---
+
 ## 🔌 Integration with Third-Party Clients & General Agents
 
 You can run the bridge as a standalone daemon for **any** AI agent, IDE, or script without requiring Hermes CLI:
