@@ -9,16 +9,80 @@
 </p>
 
 <p align="center">
-  Native <b>Magpie / OpenCode</b> provider plugin for <b>Google Gemini Enterprise (TH-AI Passport)</b>.<br>
-  Connects directly to Google Discovery Engine using Web Standard APIs — <b>no local Python daemon required</b>.
+  <strong>ภาษาไทย</strong> | <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  ปลั๊กอินสำหรับ <b>Magpie / OpenCode</b> เพื่อเชื่อมต่อ <b>Google Gemini Enterprise (TH-AI Passport)</b><br>
+  เชื่อมต่อตรงเข้ากับ Google Discovery Engine ด้วย Web Standard APIs — <b>ไม่ต้องรัน Python daemon แยก</b>
 </p>
 
 > [!NOTE]
-> Active development targets [`magpie-plugin/`](magpie-plugin/). The original Python bridge (`hermes_aipass/`) is kept as **legacy / archive** for reference and backward compatibility.
+> การพัฒนาหลักอยู่ที่ [`magpie-plugin/`](magpie-plugin/) ส่วน Python bridge เดิม (`hermes_aipass/`) เก็บไว้เป็น **Legacy / Archive** ด้านล่างสำหรับอ้างอิง
 
 ---
 
-## 🏗️ Current Architecture (`magpie-plugin`)
+## 🚀 Quick Start (เริ่มต้นใช้งานด่วน)
+
+โปรเจกต์นี้ทำงานเป็น **Provider Plugin ของ Magpie** (ตัวจัดการโมเดลกลางสำหรับ AI coding agents อย่าง Antigravity, Claude Code, Codex, OpenCode ฯลฯ) ทำตาม 4 ขั้นตอนนี้เพื่อเริ่มใช้งาน:
+
+### 1. ติดตั้ง Magpie (ถ้ายังไม่มี)
+- ติดตั้งแอป **Magpie** (Desktop App / CLI) ให้เรียบร้อย จากนั้นตรวจเช็กใน Terminal ว่ามีคำสั่ง `magpie` พร้อมใช้งาน:
+  ```bash
+  magpie --version
+  ```
+
+### 2. โคลน Repo และติดตั้งปลั๊กอินเข้า Magpie
+```bash
+git clone https://github.com/newbiexM/FreeAPI-TH-AI-Gemini-Enterprise.git
+cd FreeAPI-TH-AI-Gemini-Enterprise
+magpie plugin add ./magpie-plugin
+magpie plugin list --json
+```
+
+### 3. เข้าสู่ระบบ TH-AI Passport
+เลือกวิธีใดวิธีหนึ่ง:
+```bash
+# วิธีที่ 1 (แนะนำ): ซิงก์ session อัตโนมัติจาก Browser CDP (:9222) หรือ macOS Keychain
+magpie plugin login gemini-enterprise
+
+# วิธีที่ 2: วาง Cookie header, คำสั่ง cURL หรือ JSON credential ด้วยตัวเอง
+magpie plugin login gemini-enterprise api
+```
+
+### 4. เลือกโมเดลและเริ่มใช้งานใน Magpie
+- เปิด **Magpie** (หรือรีสตาร์ทแอปหากเพิ่งติดตั้งปลั๊กอินครั้งแรก)
+- เลือกโมเดลภายใต้ **Google Gemini Enterprise (TH-AI)** เช่น `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon` หรือ `Gemini 3.8 Flash`
+- หรือตั้งค่าผ่าน CLI ให้ agent ที่ต้องการ:
+  ```bash
+  magpie ls                                        # ดูรายชื่อ agent ที่ตรวจพบ
+  magpie <agent> gemini-enterprise/gemini-4-argon  # เช่น magpie claude gemini-enterprise/gemini-4-argon
+  ```
+
+ดูรายละเอียดเพิ่มเติมของปลั๊กอินและตัวเลือกทั้งหมดได้ที่ [`magpie-plugin/README.md`](magpie-plugin/README.md)
+
+---
+
+## 🎯 โมเดลที่รองรับ (Model Matrix)
+
+Prefix ที่ `normalizeModelId()` ตัดให้อัตโนมัติ: `freeapi-th-ai-gemini-enterprise/`, `freeapi/`, `th-ai/`, `gemini-enterprise/`, `aipass-gemini-enterprise/`, `gemini/`, `aipass/`.
+
+| Model ID | ชื่อที่แสดง (Display Name) | Thinking Levels | Context Window |
+| :--- | :--- | :--- | :---: |
+| `gemini-4-carbon` | **Gemini 4 Carbon** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-4-neon` | **Gemini 4 Neon** | `low`, `medium`, `high`, `max` | 1,048,576 |
+| `gemini-4-hydrogen` | **Gemini 4 Hydrogen** | `low`, `medium`, `high`, `max` | 1,048,576 |
+| `gemini-4-argon` | **Gemini 4 Argon** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.8-flash` | **Gemini 3.8 Flash** *(Default)* | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.5-flash` | **Gemini 3.5 Flash** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.5-flash-lite` | **Gemini 3.5 Flash Lite** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.1-pro-preview` | **Gemini 3.1 Pro Preview** | `low`, `medium`, `high`, `max` | 1,048,576 |
+
+โมเดลใหม่ที่เปิดใช้งานบนหน้า Portal ของ TH-AI Passport จะถูกดึงผ่าน `fetchAvailableModels()` และรวมเข้ากับรายการอัตโนมัติ
+
+---
+
+## 🏗️ สถาปัตยกรรมปัจจุบัน (`magpie-plugin`)
 
 ```mermaid
 flowchart TD
@@ -61,31 +125,31 @@ flowchart TD
 
 ---
 
-## ✨ Key Capabilities & Reliability Hardening
+## ✨ ความสามารถหลักและความเสถียร
 
-- **Direct Discovery Engine Streaming**: Exchanges session cookies for an HS256 JWT via Web Crypto, creates/reuses conversations, and streams responses through an incremental UTF-8 JSON parser (`parseJsonStream`).
+- **Direct Discovery Engine Streaming**: แลก session cookie เป็น HS256 JWT ด้วย Web Crypto, สร้าง/ใช้ซ้ำ conversation, และ stream คำตอบผ่าน incremental UTF-8 JSON parser (`parseJsonStream`)
 - **Generation-Scoped Auth & Cache Isolation**:
-  - `updateAuth()` preserves JWT and model caches when equivalent credentials are supplied (including reordered cookie keys).
-  - Real credential changes increment `_generation`, drop old caches/in-flight requests, and isolate `SessionStore` per `(client, generation)` via `WeakMap`.
-  - 401 refresh/retry paths in `_loadModels`, `_loadJwt`, `createConversation`, and `sendStream` verify `generation === this._generation` so a stale 401 from Account A cannot overwrite Account B or retry under Account B's credentials.
+  - `updateAuth()` เก็บ JWT และ model cache ไว้เมื่อ credential เดิมไม่เปลี่ยน (แม้ลำดับ cookie key ต่างกัน)
+  - เมื่อเปลี่ยนบัญชี `_generation` จะเพิ่มขึ้นเพื่อล้าง cache เดิมและแยก `SessionStore` ต่อ `(client, generation)` ผ่าน `WeakMap`
+  - 401 refresh/retry ใน `_loadModels`, `_loadJwt`, `createConversation`, และ `sendStream` ตรวจ `generation === this._generation` เพื่อป้องกัน cross-account race
 - **Single-Flight Concurrency & Non-Blocking Catalog**:
-  - Concurrent JWT and catalog requests share one upstream call; aborting one waiter does not cancel other waiters.
-  - Known models (via shared `normalizeModelId()` / `MODEL_PREFIXES`) serve immediately without blocking response headers on catalog discovery, triggering background refresh when stale.
+  - คำขอ JWT และ catalog ที่เข้ามาพร้อมกันจะแชร์ upstream call เดียว และยกเลิกแยกอิสระต่อผู้รอแต่ละราย
+  - โมเดลที่รู้จักอยู่แล้ว (ผ่าน `normalizeModelId()` / `MODEL_PREFIXES`) ตอบได้ทันทีโดยไม่บล็อก response headers
 - **Safe Streaming & Tool Parsing (`gateChars: 120`)**:
-  - `no tools` or `tool_choice: "none"` disables tool parsing completely (`parseTools: false`).
-  - Incremental line-anchored code masking keeps fenced (` ``` ` / `~~~`, including nested fences) and matched inline code examples literal without leaking thought-block backticks or letting unmatched backticks suppress real tool calls.
-  - `StreamInterceptor` separates explicit `<thought>`/`<think>`/`<reasoning>` blocks from ordinary Markdown headings without duplicating content into `reasoning_content`.
-  - `sendStream()` clears its header timeout once response headers arrive so legitimate long streams keep running while caller aborts remain active.
-- **Enterprise Tools Preserved**: `toolsSpec` (`serverTools`) remains enabled by default for Discovery Engine data stores and tool registry access.
-- **Privacy-Safe Debugging**: `debugDump` logs counts only (no raw assistant response text), and `RefusalDetected` scrubs raw text from error messages.
+  - เมื่อ `no tools` หรือ `tool_choice: "none"` จะปิดการ parse tool (`parseTools: false`) ทันที
+  - Incremental line-anchored code masking ป้องกัน code block (` ``` ` / `~~~`) และ inline code ไม่ให้ถูกตีความเป็น tool call
+  - `StreamInterceptor` แยก `<thought>`/`<think>`/`<reasoning>` ออกจาก Markdown heading ปกติโดยไม่ซ้ำซ้อน
+  - `sendStream()` ล้าง header timeout ทันทีเมื่อได้รับ response headers
+- **Enterprise Tools Preserved**: คงค่าเริ่มต้น `toolsSpec` (`serverTools`) เพื่อให้ใช้งาน Discovery Engine data stores และ tools ได้ตามปกติ
+- **Privacy-Safe Debugging**: `debugDump` บันทึกเฉพาะจำนวนนับ (ไม่เก็บข้อความคำตอบ) และ `RefusalDetected` ตัดข้อความดิบออกจาก error
 
 ---
 
-## 📊 Verified Synthetic Benchmarks
+## 📊 ผลทดสอบ Benchmark (Synthetic)
 
-Measured with Bun `1.3.13`, synthetic mock transport (`20` rounds after `20` warmup rounds). Full raw results and reproduction scripts are in [`magpie-plugin/reports/performance-2026-12-23/`](magpie-plugin/reports/performance-2026-12-23/report.md).
+ทดสอบด้วย Bun `1.3.13` บน synthetic mock transport (`20` รอบหลัง warmup `20` รอบ) ดูรายละเอียดฉบับเต็มที่ [`magpie-plugin/reports/performance-2026-12-23/`](magpie-plugin/reports/performance-2026-12-23/report.md)
 
-| Scenario | Before p50 / p95 (ms) | After p50 / p95 (ms) | Notes |
+| สถานการณ์ (Scenario) | ก่อนปรับปรุง p50 / p95 (ms) | หลังปรับปรุง p50 / p95 (ms) | หมายเหตุ |
 |---|---:|---:|---|
 | SSE first text (adapter wait) | 23.358 / 25.956 | 0.042 / 0.091 | Non-blocking catalog path |
 | JSON total (adapter wait) | 21.873 / 22.788 | 0.061 / 0.078 | Fast catalog path |
@@ -96,54 +160,20 @@ Measured with Bun `1.3.13`, synthetic mock transport (`20` rounds after `20` war
 | Integration `parallel_4` (n=80) | 77.1 / 84.668 | 53.948 / 56.707 | catalog / jwt **80 → 20** |
 | 32 KiB stream w/ leading `` `x` `` (64 B chunks) | 157.59 (review repro) | 2.13 (`review-fixes`) | Incremental code masking |
 
-> **Scope note:** These benchmarks measure local adapter, parser, caching, and concurrency behavior under synthetic transport — not live Google upstream latency. Session pre-warming remains intentionally disabled until upstream session lifetime and quota limits are verified.
+> **หมายเหตุ:** ตัวเลขนี้วัดจาก local adapter, parser, caching และ concurrency บน synthetic transport ไม่ใช่ latency ของ Google upstream จริง
 
 ---
 
-## 🎯 Model Matrix
-
-Supported prefixes stripped by `normalizeModelId()`: `freeapi-th-ai-gemini-enterprise/`, `freeapi/`, `th-ai/`, `gemini-enterprise/`, `aipass-gemini-enterprise/`, `gemini/`, `aipass/`.
-
-| Model ID | Display Name | Thinking Levels | Context Window |
-| :--- | :--- | :--- | :---: |
-| `gemini-4-argon` | **Gemini 4 Argon** | `low`, `medium`, `high`, `max` | 1,048,576 |
-| `gemini-3.8-flash` | **Gemini 3.8 Flash** *(Default)* | `low`, `medium`, `high` | 1,048,576 |
-| `gemini-3.5-flash` | **Gemini 3.5 Flash** | `low`, `medium`, `high` | 1,048,576 |
-| `gemini-3.5-flash-lite` | **Gemini 3.5 Flash Lite** | `low`, `medium`, `high` | 1,048,576 |
-| `gemini-3.1-pro-preview` | **Gemini 3.1 Pro Preview** | `low`, `medium`, `high`, `max` | 1,048,576 |
-
-Dynamic models enabled on the authenticated TH-AI Passport portal are discovered in the background and merged with the built-in catalog.
-
----
-
-## 🚀 Quickstart (Magpie Plugin)
-
-```bash
-# 1. Install plugin from local checkout
-magpie plugin add ./magpie-plugin
-
-# 2. Verify installation metadata
-magpie plugin list --json
-
-# 3. Sign in (browser auto-detect, Keychain fallback, or paste credential)
-magpie plugin login gemini-enterprise
-```
-
-See [`magpie-plugin/README.md`](magpie-plugin/README.md) for detailed plugin options and auth methods.
-
----
-
-## 🧪 Testing & Verification
+## 🧪 การทดสอบ (Testing & Verification)
 
 ```bash
 cd magpie-plugin
 bun test
 ```
 
-Latest verified suite: **102 pass, 0 fail** (948 `expect()` calls across 24 test files).
+ผลทดสอบล่าสุด: **102 pass, 0 fail** (948 `expect()` calls จาก 24 ไฟล์ทดสอบ)
 
-To reproduce the synthetic benchmarks:
-
+คำสั่งรัน benchmark ซ้ำ:
 ```bash
 mkdir -p /tmp/magpie-baseline-8b878c9
 git archive 8b878c9 magpie-plugin | tar -x -C /tmp/magpie-baseline-8b878c9
@@ -157,17 +187,17 @@ bun magpie-plugin/scripts/benchmark-integration.mjs magpie-plugin 20
 
 ## 🗄️ Legacy / Archive: Python Bridge (`hermes_aipass/`)
 
-The original Python bridge daemon (`hermes_aipass/`, port `8792`) is **archived** and is no longer the active development target. It remains in this repository for historical reference and legacy Hermes CLI users.
+Python bridge daemon เดิม (`hermes_aipass/`, port `8792`) ถูก **เก็บเป็นคลังอ้างอิง (archived)** และไม่ได้เป็นเป้าหมายการพัฒนาหลักแล้ว ยังคงอยู่ใน repo เพื่อความเข้ากันได้กับผู้ใช้ Hermes CLI รุ่นเก่า
 
 <details>
-<summary>Show legacy Python bridge commands</summary>
+<summary>แสดงคำสั่งสำหรับ Legacy Python Bridge</summary>
 
 ```bash
-# Install & run legacy daemon
+# ติดตั้งและรัน legacy daemon
 pip install -e .
 freeapi-bridge --port 8792
 
-# Legacy tests & type checks
+# รัน legacy tests & type checks
 python3 -m unittest discover tests
 npx pyright
 ```
@@ -176,12 +206,12 @@ npx pyright
 
 ---
 
-## 🙏 Acknowledgements & Attribution
+## 🙏 กิตติกรรมประกาศ (Acknowledgements)
 
-Special thanks to [Chayawat Chommatchaya (Yeet2042)](https://github.com/Yeet2042) for creating the foundational project [hermes-aipass](https://github.com/Yeet2042/hermes-aipass) — the original inspiration and ancestor codebase that made this Gemini Enterprise integration possible.
+ขอขอบคุณ [Chayawat Chommatchaya (Yeet2042)](https://github.com/Yeet2042) ผู้สร้างโปรเจกต์ต้นแบบ [hermes-aipass](https://github.com/Yeet2042/hermes-aipass) ที่เป็นรากฐานสำคัญของการเชื่อมต่อ Gemini Enterprise นี้
 
 ---
 
-## 📄 License
+## 📄 สัญญาอนุญาต (License)
 
-Distributed under the [MIT License](LICENSE).
+เผยแพร่ภายใต้สัญญาอนุญาต [MIT License](LICENSE)

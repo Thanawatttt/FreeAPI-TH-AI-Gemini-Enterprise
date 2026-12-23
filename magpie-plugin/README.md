@@ -1,5 +1,7 @@
 # opencode-gemini-enterprise-auth
 
+> [Quick Start (ภาษาไทย)](../README.md) | [Quick Start (English)](../README.en.md)
+
 Native **Magpie / OpenCode** provider plugin for **Google Gemini Enterprise (TH-AI Passport)** powered directly by Google Discovery Engine (`widgetCreateSession` + `widgetStreamAssist`).
 
 Runs 100% inside Magpie's Bun runtime — **no Python bridge daemon required**.
@@ -32,6 +34,9 @@ magpie plugin login gemini-enterprise api
 
 ## Supported Models
 
+- `gemini-4-carbon` (default thinking: `high`)
+- `gemini-4-neon` (default thinking: `medium`)
+- `gemini-4-hydrogen` (default thinking: `medium`)
 - `gemini-4-argon` (default thinking: `high`)
 - `gemini-3.8-flash` (default thinking: `low`)
 - `gemini-3.5-flash` (default thinking: `low`)
