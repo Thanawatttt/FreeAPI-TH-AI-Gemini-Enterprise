@@ -13,7 +13,7 @@ import {
 import { spawn, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, join, posix } from "node:path"
 import { PROVIDER_ID } from "./models.mjs"
 
 const CDP_PORT = Number(process.env.AIPASS_CDP_PORT || 9222)
@@ -46,7 +46,7 @@ export function detectChromiumBrowser({ platform = process.platform, env = proce
   if (platform === "darwin") {
     const apps = ["Google Chrome", "Brave Browser", "Microsoft Edge", "Chromium", "Arc", "Vivaldi", "Opera"]
     for (const name of apps) {
-      for (const path of [join("/Applications", `${name}.app`), join(env.HOME || homedir(), "Applications", `${name}.app`)]) {
+      for (const path of [posix.join("/Applications", `${name}.app`), posix.join(env.HOME || homedir(), "Applications", `${name}.app`)]) {
         if (exists(path)) return { kind: "macos-app", path, name }
       }
     }

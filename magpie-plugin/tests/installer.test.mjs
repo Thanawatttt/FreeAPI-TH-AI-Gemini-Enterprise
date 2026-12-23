@@ -33,7 +33,7 @@ test("installer replaces only the same plugin, preserves config, and backs up be
     { spec: pluginDir, addedAt: "2026-12-23T00:00:00.000Z" },
   ])
   expect(config.left).toEqual([{ package: "@magpie-community/agent-agy", at: 1 }])
-  expect(readFileSync(`${configFile}.bak`, "utf8")).toContain(staleDir)
+  expect(JSON.parse(readFileSync(`${configFile}.bak`, "utf8")).plugins.some((entry) => entry.spec === staleDir)).toBe(true)
 })
 
 test("installer is idempotent and does not duplicate the canonical plugin", () => {
