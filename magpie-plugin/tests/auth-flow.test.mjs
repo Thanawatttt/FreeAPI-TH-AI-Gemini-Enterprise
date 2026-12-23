@@ -68,6 +68,10 @@ describe("cross-platform browser detection", () => {
   test("uses browser path and app overrides", () => {
     expect(detectChromiumBrowser({ platform: "linux", env: { AIPASS_BROWSER_PATH: "/custom/chrome" }, exists: () => false, which: () => null }))
       .toEqual({ kind: "executable", path: "/custom/chrome", name: "chrome" })
+    expect(detectChromiumBrowser({ platform: "win32", env: { AIPASS_BROWSER_PATH: "C:/Program Files/Chrome/chrome.exe" }, exists: () => false, which: () => null }))
+      .toEqual({ kind: "executable", path: "C:/Program Files/Chrome/chrome.exe", name: "chrome" })
+    expect(detectChromiumBrowser({ platform: "win32", env: { AIPASS_BROWSER_APP: "chrome.exe" }, exists: () => false, which: (name) => name === "chrome.exe" ? "C:\\Program Files\\Chrome\\chrome.exe" : null }))
+      .toEqual({ kind: "executable", path: "C:\\Program Files\\Chrome\\chrome.exe", name: "chrome" })
     expect(detectChromiumBrowser({ platform: "darwin", env: { AIPASS_BROWSER_APP: "Arc" }, exists: () => false, which: () => null }))
       .toEqual({ kind: "macos-app", path: "Arc", name: "Arc" })
   })

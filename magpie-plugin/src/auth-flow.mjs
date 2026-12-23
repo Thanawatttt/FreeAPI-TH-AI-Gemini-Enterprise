@@ -31,16 +31,16 @@ async function cdpAlive() {
 export function detectChromiumBrowser({ platform = process.platform, env = process.env, exists = existsSync, which = null } = {}) {
   const find = which || ((name) => {
     const result = spawnSync(platform === "win32" ? "where" : "which", [name], { encoding: "utf8", windowsHide: true })
-    return result.status === 0 ? result.stdout.trim().split(/\\r?\\n/)[0] || null : null
+    return result.status === 0 ? result.stdout.trim().split(/\r?\n/)[0] || null : null
   })
   const pathOverride = env.AIPASS_BROWSER_PATH
-  if (pathOverride) return { kind: "executable", path: pathOverride, name: basename(pathOverride).replace(/\\.(exe|app)$/i, "") || "Custom browser" }
+  if (pathOverride) return { kind: "executable", path: pathOverride, name: basename(pathOverride).replace(/\.(exe|app)$/i, "") || "Custom browser" }
 
   const appOverride = env.AIPASS_BROWSER_APP
   if (appOverride) {
     if (platform === "darwin") return { kind: "macos-app", path: appOverride, name: basename(appOverride, ".app") }
     const path = find(appOverride)
-    return { kind: "executable", path: path || appOverride, name: basename(appOverride).replace(/\\.exe$/i, "") }
+    return { kind: "executable", path: path || appOverride, name: basename(appOverride).replace(/\.exe$/i, "") }
   }
 
   if (platform === "darwin") {

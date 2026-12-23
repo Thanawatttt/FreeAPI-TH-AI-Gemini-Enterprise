@@ -163,32 +163,39 @@ export async function handleChatCompletions(
   const queue = queueFor(sessions)
 
   if (!isStream) {
-    return queue.run(sessionKey, async () => {
-      request.signal.throwIfAborted()
-      const prepared = sessions.prepare(sessionKey, messages, model.id)
-      const basePrompt = prepared.isBootstrap
-        ? bootstrapPrompt(messages, tools)
-        : deltaPrompt(prepared.tailMessages, tools)
-      const response = await handleNonStreaming({
-        client,
-        sessions,
-        sessionKey,
-        conversationId: prepared.conversationId || "",
-        prompt: basePrompt,
-        modelId: model.id,
-        messages,
-        allowedTools,
-        tools,
-        requireTool,
-        completionId,
-        created,
-        signal: request.signal,
-        retryDelayMs,
-        maxRetries,
-      })
-      if (!response.ok) sessions.invalidate(sessionKey)
-      return response
-    }, request.signal)
+    try {
+      return await queue.run(sessionKey, async () => {
+        request.signal.throwIfAborted()
+        const prepared = sessions.prepare(sessionKey, messages, model.id)
+        const basePrompt = prepared.isBootstrap
+          ? bootstrapPrompt(messages, tools)
+          : deltaPrompt(prepared.tailMessages, tools)
+        const response = await handleNonStreaming({
+          client,
+          sessions,
+          sessionKey,
+          conversationId: prepared.conversationId || "",
+          prompt: basePrompt,
+          modelId: model.id,
+          messages,
+          allowedTools,
+          tools,
+          requireTool,
+          completionId,
+          created,
+          signal: request.signal,
+          retryDelayMs,
+          maxRetries,
+        })
+        if (!response.ok) sessions.invalidate(sessionKey)
+        return response
+      }, request.signal)
+    } catch (err) {
+      if (request.signal?.aborted || err?.name === "AbortError") {
+        return Response.json({ error: { message: "Request aborted", type: "request_cancelled" } }, { status: 499 })
+      }
+      throw err
+    }
   }
 
   return handleStreaming({
