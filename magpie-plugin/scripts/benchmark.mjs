@@ -85,4 +85,75 @@ let requests = 0
 const client = new DiscoveryEngineClient({ auth: { cookies: { synthetic: 'x' } }, fetchImpl: async () => { requests++; await Bun.sleep(10); return new Response('') } })
 await Promise.all(Array.from({ length: 4 }, () => client.fetchAvailableModels()))
 results.concurrent_catalog = { callers: 4, upstream_requests: requests }
+// Extended cases isolate CPU work affected by the optimizations.
+const [prompting, toolCatalog] = await Promise.all([load('src/prompting.mjs'), load('src/tool-catalog.mjs')])
+{
+  const messages = Array.from({ length: 60 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Message ${i}: ${'stable text '.repeat(12)}` }))
+  const json = JSON.stringify(messages)
+  const samples = await measure(async () => {
+    const parsed = JSON.parse(json)
+    for (const message of parsed) prompting.messageFingerprint(message)
+    for (const message of parsed) prompting.messageFingerprint(message)
+    return {}
+  })
+  results.fingerprint_warm_turn_60msgs = { total_ms: stats(samples.map(s => s.ms)) }
+}
+{
+  const json = JSON.stringify(Array.from({ length: 80 }, (_, i) => ({ type: 'function', function: {
+    name: `tool_${i}_read_file`, description: `Tool ${i} reads a file. Extra details ${'word '.repeat(8)}`,
+    parameters: { type: 'object', properties: { path: { type: 'string' }, mode: { type: 'string' } } },
+  } })))
+  const samples = await measure(async () => {
+    toolCatalog.compactCatalog(JSON.parse(json), 'read the file and run tests', { fullSchemaCount: 12 })
+    return {}
+  })
+  results.catalog_80tools = { total_ms: stats(samples.map(s => s.ms)) }
+}
+{
+  const text = ('Sure, here is the updated function with a short explanation. ').repeat(4)
+  const chars = []
+  for (let sample = 0; sample < count; sample++) {
+    const parser = new StreamInterceptor({ gateChars: 120, refusalPossible: prompting.refusalPossible ?? null })
+    let fed = 0
+    for (let i = 0; i < text.length; i += 4) {
+      const chunk = text.slice(i, i + 4)
+      fed += chunk.length
+      const out = parser.feedWithGate(chunk, prompting.isRefusalText)
+      if (out.text || out.thought || out.toolCalls.length) { chars.push(fed); break }
+    }
+  }
+  results.gate_first_output = { chunk_chars: 4, chars_until_first_output: stats(chars) }
+}
+{
+  const fresh = () => {
+    let calls = 0
+    const secret = Buffer.from('k').toString('base64url')
+    const fetchImpl = async url => {
+      calls++
+      await Bun.sleep(5)
+      const u = String(url)
+      if (u.includes('/auth/getoxsrf')) return new Response(JSON.stringify({ xsrfToken: secret, keyId: 'k1' }))
+      if (u.includes('/widgetCreateSession')) return Response.json({ session: { name: 'collections/c/engines/e/sessions/1' } })
+      return new Response(JSON.stringify([{ streamAssistResponse: { answer: { replies: [{ groundedContent: { content: { text: 'OK' } } }] } } }]))
+    }
+    const client = new DiscoveryEngineClient({ auth: { cookies: { SID: 'x' }, csesidx: '1', tenant_id: 't' }, fetchImpl })
+    return { client, calls: () => calls }
+  }
+  const resultsByMode = { prewarm_supported: typeof fresh().client.prewarm === 'function' }
+  for (const mode of ['cold', 'prewarmed']) {
+    const timings = []
+    const upstream = []
+    for (let i = 0; i < Math.min(count, 20); i++) {
+      const { client, calls } = fresh()
+      if (mode === 'prewarmed' && typeof client.prewarm === 'function') await client.prewarm()
+      const before = calls()
+      const start = performance.now()
+      for await (const _ of client.sendStream('', 'hi')) {}
+      timings.push(performance.now() - start)
+      upstream.push(calls() - before)
+    }
+    resultsByMode[mode] = { first_turn_ms: stats(timings), upstream_calls_in_turn: stats(upstream) }
+  }
+  results.first_turn_5ms_upstream = resultsByMode
+}
 console.log(JSON.stringify({ runtime: Bun.version, timestamp: new Date().toISOString(), warmup: 20, samples: count, mode: 'synthetic local; no live upstream', rss_bytes: process.memoryUsage().rss, results }, null, 2))

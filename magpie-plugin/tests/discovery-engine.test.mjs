@@ -124,4 +124,75 @@ describe("discovery-engine", () => {
     for await (const _ of client.sendStream("", "hi")) {}
     expect(body.streamAssistRequest.toolsSpec.toolRegistry).toBe("default_tool_registry")
   })
+
+  test("prewarm() drops a session created under an account that switched mid-flight", async () => {
+    const secret = b64uEncode(new TextEncoder().encode("k"))
+    let releaseCreate
+    const createGate = new Promise((resolve) => { releaseCreate = resolve })
+    let sessionCalls = 0
+    const sessionsUsed = []
+    const mockFetch = async (url, init) => {
+      const u = String(url)
+      if (u.includes("/auth/getoxsrf")) return new Response(`)]}'\n${JSON.stringify({ xsrfToken: secret, keyId: "k1" })}`)
+      if (u.includes("/widgetCreateSession")) {
+        sessionCalls++
+        const thisCall = sessionCalls
+        if (thisCall === 1) await createGate
+        return Response.json({ session: { name: `collections/c/engines/e/sessions/s-${thisCall}` } })
+      }
+      if (u.includes("/widgetStreamAssist")) {
+        sessionsUsed.push(JSON.parse(init.body).streamAssistRequest.session)
+        return new Response(makeStream([JSON.stringify([{ streamAssistResponse: { answer: { replies: [{ groundedContent: { content: { text: "ok" } } }] } } }])]), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const client = new DiscoveryEngineClient({ auth: { cookies: { "__Secure-C_SES": "account-a" }, csesidx: "1", tenant_id: "t" }, fetchImpl: mockFetch })
+    const warming = client.prewarm()
+    await Bun.sleep(5)
+    client.updateAuth({ cookies: { "__Secure-C_SES": "account-b" }, csesidx: "1", tenant_id: "t" })
+    releaseCreate()
+    await warming
+    expect(client._warmSessions).toHaveLength(0)
+    for await (const _ of client.sendStream("", "hi")) {}
+    expect(sessionsUsed).toEqual(["collections/c/engines/e/sessions/s-2"])
+  })
+
+  test("prewarm() warms JWT and speculative session so first sendStream hits widgetStreamAssist directly", async () => {
+    const secret = b64uEncode(new TextEncoder().encode("k"))
+    let xsrfCalls = 0
+    let sessionCalls = 0
+    let streamCalls = 0
+    const mockFetch = async (url) => {
+      const u = String(url)
+      if (u.includes("/auth/getoxsrf")) {
+        xsrfCalls++
+        return new Response(`)]}'\n${JSON.stringify({ xsrfToken: secret, keyId: "k1" })}`)
+      }
+      if (u.includes("/widgetCreateSession")) {
+        sessionCalls++
+        return Response.json({ session: { name: `collections/default_collection/engines/e/sessions/warm-${sessionCalls}` } })
+      }
+      if (u.includes("/widgetStreamAssist")) {
+        streamCalls++
+        return new Response(makeStream([JSON.stringify([{ streamAssistResponse: { answer: { replies: [{ groundedContent: { content: { text: "fast" } } }] } } }])]), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const client = new DiscoveryEngineClient({
+      auth: { cookies: { "__Secure-C_SES": "x" }, csesidx: "1", tenant_id: "t" },
+      fetchImpl: mockFetch,
+    })
+    await client.prewarm()
+    expect(xsrfCalls).toBe(1)
+    expect(sessionCalls).toBe(1)
+
+    const xsrfBefore = xsrfCalls
+    const sessionBefore = sessionCalls
+    const out = []
+    for await (const chunk of client.sendStream("", "hi")) out.push(chunk.text)
+    expect(out.join("")).toBe("fast")
+    expect(streamCalls).toBe(1)
+    expect(xsrfCalls).toBe(xsrfBefore)
+    expect(sessionCalls).toBe(sessionBefore)
+  })
 })

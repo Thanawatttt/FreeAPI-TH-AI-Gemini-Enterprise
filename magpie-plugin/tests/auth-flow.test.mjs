@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createCdpAuthorization } from "../src/auth-flow.mjs"
+import { buildLaunchCommand, createCdpAuthorization, detectChromiumBrowser } from "../src/auth-flow.mjs"
 
 describe("CDP authorization", () => {
   test("does not report an expired Discovery Engine cookie as signed in", async () => {
@@ -60,5 +60,50 @@ describe("browser login flow", () => {
     const out = await result.callback()
     expect(out.type).toBe("failed")
     expect(out.error).toContain("EXPIRED_SIGN_IN")
+  })
+})
+
+
+describe("cross-platform browser detection", () => {
+  test("uses browser path and app overrides", () => {
+    expect(detectChromiumBrowser({ platform: "linux", env: { AIPASS_BROWSER_PATH: "/custom/chrome" }, exists: () => false, which: () => null }))
+      .toEqual({ kind: "executable", path: "/custom/chrome", name: "chrome" })
+    expect(detectChromiumBrowser({ platform: "darwin", env: { AIPASS_BROWSER_APP: "Arc" }, exists: () => false, which: () => null }))
+      .toEqual({ kind: "macos-app", path: "Arc", name: "Arc" })
+  })
+
+  test("detects installed browsers on macOS, Linux, and Windows", () => {
+    const mac = detectChromiumBrowser({ platform: "darwin", env: { HOME: "/Users/u" }, exists: (path) => path === "/Applications/Google Chrome.app", which: () => null })
+    expect(mac).toEqual({ kind: "macos-app", path: "/Applications/Google Chrome.app", name: "Google Chrome" })
+    const linux = detectChromiumBrowser({ platform: "linux", env: {}, exists: () => false, which: (name) => name === "brave-browser" ? "/usr/bin/brave-browser" : null })
+    expect(linux).toEqual({ kind: "executable", path: "/usr/bin/brave-browser", name: "Brave" })
+    const win = detectChromiumBrowser({ platform: "win32", env: { PROGRAMFILES: "C:\\Program Files" }, exists: (path) => path.endsWith("msedge.exe"), which: () => null })
+    expect(win.name).toBe("Microsoft Edge")
+    expect(win.path).toContain("msedge.exe")
+  })
+
+  test("builds OS fallback and dedicated-profile CDP launch commands", () => {
+    for (const [platform, command] of [["darwin", "open"], ["linux", "xdg-open"], ["win32", "cmd"]]) {
+      const fallback = buildLaunchCommand(null, { url: "https://example.test/login", port: 9222, profile: "/profile", platform })
+      expect(fallback.mode).toBe("fallback")
+      expect(fallback.command).toBe(command)
+      expect(fallback.args).toContain("https://example.test/login")
+    }
+    expect(buildLaunchCommand({ kind: "executable", path: "/usr/bin/chrome", name: "Chrome" }, {
+      url: "https://example.test/login", port: 9222, profile: "/profile", platform: "linux",
+    })).toEqual({ mode: "cdp", command: "/usr/bin/chrome", args: ["--remote-debugging-port=9222", "--user-data-dir=/profile", "https://example.test/login"] })
+  })
+
+  test("fallback login explains how to paste credentials", async () => {
+    const result = await createCdpAuthorization({
+      sync: async () => null,
+      verify: async () => ({ ok: false }),
+      launch: async () => ({ mode: "fallback" }),
+      pollMs: 1,
+      timeoutMs: 5,
+    })
+    const outcome = await result.callback()
+    expect(outcome.type).toBe("failed")
+    expect(outcome.error).toContain("magpie plugin login gemini-enterprise api")
   })
 })

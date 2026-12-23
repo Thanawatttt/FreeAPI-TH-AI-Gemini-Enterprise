@@ -13,14 +13,18 @@ Runs 100% inside Magpie's Bun runtime — **no Python bridge daemon required**.
 - **Single-Flight Concurrency & Fast Catalog**: Deduplicates concurrent JWT and portal catalog requests with abort isolation; known models stream without blocking on catalog discovery
 - **Safe Real-Time SSE (`gateChars: 120`)**: Streams `delta.content`, `delta.reasoning_content`, and declared `delta.tool_calls` with incremental line-anchored Markdown code masking, strict `no tools` / `tool_choice: "none"` handling, and header-only fetch timeouts
 - **Session Reuse**: In-memory LRU prefix-fingerprint cache with per-session FIFO queue and abort cleanup
-- **Hybrid Authentication**: Browser CDP auto-sync (port `9222`), macOS Keychain fallback (`hermes-aipass-auth`), or manual paste (Cookie header / cURL / JSON)
+- **Cross-platform Authentication**: Detects Chrome, Brave, Edge, Chromium, Arc, Vivaldi, and Opera on macOS, Linux, and Windows; supports `AIPASS_BROWSER_PATH` / `AIPASS_BROWSER_APP` overrides and system-browser fallback with manual Cookie/cURL/JSON paste instructions
 
 ## Install in Magpie
 
+From the repository root, run:
+
 ```bash
-magpie plugin add ./magpie-plugin
+bun ./magpie-plugin/bin/install.mjs
 magpie plugin list --json
 ```
+
+If you are already in `magpie-plugin/`, run `bun ./bin/install.mjs`.
 
 ## Sign In
 
@@ -51,4 +55,4 @@ Provider prefixes handled by `normalizeModelId()`: `freeapi-th-ai-gemini-enterpr
 cd magpie-plugin && bun test
 ```
 
-Latest verified suite: **102 pass, 0 fail** (948 `expect()` calls across 24 files). Synthetic before/after benchmarks are stored under [`reports/performance-2026-12-23/`](reports/performance-2026-12-23/report.md).
+Latest verified suite: **127 pass, 0 fail** across 28 test files. Synthetic before/after benchmarks are stored under [`reports/performance-2026-12-23/`](reports/performance-2026-12-23/report.md).

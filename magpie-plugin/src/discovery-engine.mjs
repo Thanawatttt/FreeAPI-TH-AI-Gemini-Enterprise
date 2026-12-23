@@ -65,11 +65,7 @@ export class ProtocolError extends Error {
  * @returns {string}
  */
 export function b64uEncode(bytes) {
-  let binary = ""
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  return Buffer.from(bytes).toString("base64url")
 }
 
 /**
@@ -78,14 +74,7 @@ export function b64uEncode(bytes) {
  * @returns {Uint8Array}
  */
 export function b64uDecode(input) {
-  let s = String(input || "").replace(/-/g, "+").replace(/_/g, "/")
-  while (s.length % 4 !== 0) s += "="
-  const binary = atob(s)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i)
-  }
-  return out
+  return new Uint8Array(Buffer.from(String(input || ""), "base64url"))
 }
 
 /**
@@ -231,6 +220,8 @@ export class DiscoveryEngineClient {
     this._generation = 0
     this._modelsFlight = null
     this._jwtFlight = null
+    this._prewarmFlight = null
+    this._warmSessions = []
   }
 
   /** @param {import('./auth.mjs').AuthState} next */
@@ -250,7 +241,9 @@ export class DiscoveryEngineClient {
     this._modelsFlight = null
     this._jwtFlight = null
     this._cachedJwt = null
+    this._prewarmFlight = null
     this._cachedModels = null
+    this._warmSessions = []
   }
 
   async _tryRefresh(expectedGeneration = this._generation) {
@@ -442,6 +435,7 @@ export class DiscoveryEngineClient {
     const generation = this._generation
     for (let attempt = 1; attempt <= 2; attempt++) {
       const jwt = await this.getJwt(signal)
+      if (generation !== this._generation) throw new ProtocolError("Auth changed mid-request", { status: 401 })
       const body = {
         configId: this.tenantId,
         additionalParams: { token: "-", origin: "ORIGIN_UNSPECIFIED" },
@@ -478,6 +472,7 @@ export class DiscoveryEngineClient {
       }
 
       const data = await resp.json()
+      if (generation !== this._generation) throw new ProtocolError("Auth changed mid-request", { status: 401 })
       const sessionName = data?.session?.name
       if (!sessionName) {
         throw new ProtocolError("widgetCreateSession did not return a session name")
@@ -496,16 +491,68 @@ export class DiscoveryEngineClient {
    * @param {{ signal?: AbortSignal, timeZone?: string, languageCode?: string, serverTools?: boolean }} [opts]
    * @returns {AsyncGenerator<{ text: string, sessionName: string }, void, unknown>}
    */
+  _takeWarmSession() {
+    const now = Date.now()
+    while (this._warmSessions.length > 0) {
+      const entry = this._warmSessions.shift()
+      if (entry && now < entry.expMs) return entry.name
+    }
+    return ""
+  }
+
+  async prewarm(signal) {
+    const hasSession = Boolean(this.auth?.cookies && Object.keys(this.auth.cookies).length > 0)
+    if (!hasSession) return
+    if (this._prewarmFlight) return waitForShared(this._prewarmFlight, signal)
+    const generation = this._generation
+    const flight = (async () => {
+      await this.getJwt(signal)
+      const now = Date.now()
+      this._warmSessions = this._warmSessions.filter((x) => now < x.expMs)
+      if (this._warmSessions.length === 0 && generation === this._generation) {
+        let name
+        try {
+          name = await this.createConversation(signal)
+        } catch (error) {
+          if (generation !== this._generation) return
+          throw error
+        }
+        if (generation === this._generation && name) {
+          this._warmSessions.push({ name, expMs: Date.now() + 10 * 60_000 })
+        }
+      }
+    })().finally(() => { if (this._prewarmFlight === flight) this._prewarmFlight = null })
+    this._prewarmFlight = flight
+    return waitForShared(flight, signal)
+  }
+
+  prewarmInBackground() {
+    const hasSession = Boolean(this.auth?.cookies && Object.keys(this.auth.cookies).length > 0)
+    if (!hasSession) return
+    if (this._cachedJwt && Date.now() < this._cachedJwt.expMs - 30_000 && this._warmSessions.length > 0) return
+    void this.prewarm().catch(() => {})
+  }
+
   async *sendStream(conversationId, prompt, opts = {}) {
     const generation = this._generation
     let sessionName = conversationId
+    let usedWarm = false
     let resp = null
 
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (!sessionName || !sessionName.startsWith("collections/")) {
-        sessionName = await this.createConversation(opts.signal)
+        const warm = attempt === 1 ? this._takeWarmSession() : ""
+        if (warm) {
+          sessionName = warm
+          usedWarm = true
+        } else {
+          sessionName = await this.createConversation(opts.signal)
+          usedWarm = false
+        }
       }
+      if (generation !== this._generation) throw new ProtocolError("Auth changed mid-request", { status: 401 })
       const jwt = await this.getJwt(opts.signal)
+      if (generation !== this._generation) throw new ProtocolError("Auth changed mid-request", { status: 401 })
       const body = {
         configId: this.tenantId,
         additionalParams: { token: "-", origin: "ORIGIN_UNSPECIFIED" },
@@ -565,6 +612,10 @@ export class DiscoveryEngineClient {
           `widgetStreamAssist returned HTTP ${res.status}: ${detail.slice(0, 400)}`,
           { status: res.status, retryAfterMs: retryAfterMs(res) }
         )
+        if (attempt === 1 && usedWarm && (res.status === 400 || res.status === 404)) {
+          sessionName = ""
+          continue
+        }
         if (attempt === 1 && res.status === 401 && generation === this._generation) {
           this._cachedJwt = null
           if (await this._tryRefresh(generation)) {
@@ -583,6 +634,10 @@ export class DiscoveryEngineClient {
       throw new ProtocolError("Empty streaming response body from Discovery Engine")
     }
 
+    if (generation !== this._generation) {
+      await resp.body.cancel().catch(() => {})
+      throw new ProtocolError("Auth changed mid-request", { status: 401 })
+    }
     for await (const obj of parseJsonStream(resp.body)) {
       const replies = obj?.streamAssistResponse?.answer?.replies
       if (!Array.isArray(replies)) continue

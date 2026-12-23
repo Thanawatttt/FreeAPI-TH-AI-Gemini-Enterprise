@@ -86,6 +86,10 @@ export async function GeminiEnterprisePlugin(ctx) {
           label: "Sign in with browser (auto-detected, no paste)",
           authorize: () => createCdpAuthorization(),
         },
+        {
+          type: "api",
+          label: "Paste Cookie header, cURL command, or credential JSON",
+        },
       ],
       loader: async (getAuth) => {
         return {
@@ -98,6 +102,7 @@ export async function GeminiEnterprisePlugin(ctx) {
 
             if (url.pathname.endsWith("/models") && request.method === "GET") {
               const client = await getClient(getAuth)
+              if (validateAuthState(client.auth).ok) client.prewarmInBackground?.()
               const catalog = await client.fetchAvailableModels()
               return Response.json(buildOpenAIModelsPayload(catalog))
             }
@@ -168,6 +173,7 @@ export async function GeminiEnterprisePlugin(ctx) {
             ? await getClient(() => ctx.auth)
             : clientsByKey.values().next().value
           if (client) {
+            if (validateAuthState(client.auth).ok) client.prewarmInBackground?.()
             const catalog = await client.fetchAvailableModels()
             return buildMagpieModels(catalog)
           }

@@ -10,6 +10,7 @@
   "files": [
     "index.mjs",
     "src/**/*.mjs",
+    "bin/**/*.mjs",
     "README.md"
   ],
   "keywords": [
@@ -23,6 +24,9 @@
   "license": "MIT",
   "scripts": {
     "test": "bun test"
+  },
+  "bin": {
+    "magpie-install": "./bin/install.mjs"
   },
   "engines": {
     "magpie": ">=0.1.5538"

@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Runtime-Bun%201.3%2B%20(Native%20ESM)-f9f1e1?style=for-the-badge&logo=bun&logoColor=black" alt="Bun Runtime" />
-  <img src="https://img.shields.io/badge/Magpie%20Tests-102%20Passed-success?style=for-the-badge" alt="Magpie Tests" />
+  <img src="https://img.shields.io/badge/Magpie%20Tests-127%20Passed-success?style=for-the-badge" alt="Magpie Tests" />
   <img src="https://img.shields.io/badge/Protocol-OpenAI%20SSE-orange?style=for-the-badge" alt="Protocol" />
   <img src="https://img.shields.io/badge/Auth-Browser%20%2F%20Keychain%20%2F%20Paste-blue?style=for-the-badge" alt="Auth" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
@@ -17,8 +17,7 @@
   Connects directly to Google Discovery Engine using Web Standard APIs — <b>no local Python daemon required</b>.
 </p>
 
-> [!NOTE]
-> Active development targets [`magpie-plugin/`](magpie-plugin/). The original Python bridge (`hermes_aipass/`) is kept as **legacy / archive** for reference and backward compatibility.
+> The Magpie plugin in [`magpie-plugin/`](magpie-plugin/) is the primary project. It runs on Bun and needs no Python dependencies.
 
 ---
 
@@ -32,18 +31,18 @@ This project runs as a **Magpie Provider Plugin** (a unified model router for AI
   magpie --version
   ```
 
-### 2. Clone the Repo and Install the Plugin
+### 2. Clone the Repo and Install the Plugin in One Command
 ```bash
 git clone https://github.com/newbiexM/FreeAPI-TH-AI-Gemini-Enterprise.git
 cd FreeAPI-TH-AI-Gemini-Enterprise
-magpie plugin add ./magpie-plugin
+bun ./magpie-plugin/bin/install.mjs
 magpie plugin list --json
 ```
 
 ### 3. Sign In to TH-AI Passport
 Choose one of the following methods:
 ```bash
-# Option 1 (Recommended): Auto-sync from Browser CDP (:9222) or macOS Keychain
+# Option 1 (Recommended): Open a detected browser and sign in to TH-AI Passport
 magpie plugin login gemini-enterprise
 
 # Option 2: Paste Cookie header, cURL command, or JSON credential manually
@@ -59,7 +58,7 @@ magpie plugin login gemini-enterprise api
   magpie <agent> gemini-enterprise/gemini-4-argon  # e.g. magpie claude gemini-enterprise/gemini-4-argon
   ```
 
-See [`magpie-plugin/README.md`](magpie-plugin/README.md) for detailed plugin options and authentication methods.
+Chrome, Brave, Edge, Chromium, Arc, Vivaldi, and Opera are detected on macOS, Linux, and Windows. Set `AIPASS_BROWSER_PATH` or `AIPASS_BROWSER_APP` to select a browser. If no Chromium browser is found, the installer opens the system default browser and shows how to paste Cookie/cURL credentials with `magpie plugin login gemini-enterprise api`. See [`magpie-plugin/README.md`](magpie-plugin/README.md) for details.
 
 ---
 
@@ -145,22 +144,21 @@ flowchart TD
 
 ---
 
-## 📊 Verified Synthetic Benchmarks
+## 📊 Synthetic Benchmarks (Bun 1.3.13)
 
-Measured with Bun `1.3.13`, synthetic mock transport (`20` rounds after `20` warmup rounds). Full raw results and reproduction scripts are in [`magpie-plugin/reports/performance-2026-12-23/`](magpie-plugin/reports/performance-2026-12-23/report.md).
+Measured with 50 samples (20 samples for prewarm/first-turn), after 20 warmup rounds, using a local mock transport. These numbers do not measure Google upstream latency.
 
-| Scenario | Before p50 / p95 (ms) | After p50 / p95 (ms) | Notes |
+| Scenario | Before p50 / p95 / max | After p50 / p95 / max | Result |
 |---|---:|---:|---|
-| SSE first text (adapter wait) | 23.358 / 25.956 | 0.042 / 0.091 | Non-blocking catalog path |
-| JSON total (adapter wait) | 21.873 / 22.788 | 0.061 / 0.078 | Fast catalog path |
-| JSON parser 1 MiB (16 KiB chunks) | 56.741 / 60.265 | 3.892 / 4.314 | Incremental cursor |
-| Integration `cold` (n=20) | 76.621 / 84.988 | 53.23 / 59.62 | 0 errors |
-| Integration `continued` (n=20) | 23.073 / 26.571 | 22.735 / 26.201 | catalog / jwt / create = **0** |
-| Integration `parallel_2` (n=40) | 75.399 / 81.993 | 53.919 / 59.337 | catalog / jwt **40 → 20** |
-| Integration `parallel_4` (n=80) | 77.1 / 84.668 | 53.948 / 56.707 | catalog / jwt **80 → 20** |
-| 32 KiB stream w/ leading `` `x` `` (64 B chunks) | 157.59 (review repro) | 2.13 (`review-fixes`) | Incremental code masking |
+| Fingerprint 60 messages (ms) | 0.134 / 0.159 / 0.175 | 0.077 / 0.127 / 0.164 | p50 down 43% |
+| Catalog 80 tools (ms) | 0.317 / 0.439 / 1.499 | 0.083 / 0.094 / 0.095 | p50 down 74% |
+| Refusal gate before first output (4-char chunks) | 120 / 120 / 120 chars | 36 / 36 / 36 chars | 70% fewer chars buffered |
+| First turn after prewarm (ms) | 21.102 / 24.816 / 25.301 | 7.233 / 9.484 / 10.069 | upstream calls 3 → 1 |
+| Cold first turn (ms) | 19.850 / 24.545 / 25.661 | 19.739 / 22.653 / 26.739 | no clear regression |
 
-> **Scope note:** These benchmarks measure local adapter, parser, caching, and concurrency behavior under synthetic transport — not live Google upstream latency.
+Concurrent catalog: 4 callers shared one upstream request before and after, preserving single-flight behavior.
+
+Raw JSON: `/tmp/magpie-bench-before.json` and `/tmp/magpie-bench-after.json` from this session.
 
 ---
 
@@ -171,40 +169,16 @@ cd magpie-plugin
 bun test
 ```
 
-Latest verified suite: **102 pass, 0 fail** (948 `expect()` calls across 24 test files).
+Latest verified suite: **127 pass, 0 fail** across 28 test files.
 
-To reproduce the synthetic benchmarks:
-
-```bash
-mkdir -p /tmp/magpie-baseline-8b878c9
-git archive 8b878c9 magpie-plugin | tar -x -C /tmp/magpie-baseline-8b878c9
-bun magpie-plugin/scripts/benchmark.mjs /tmp/magpie-baseline-8b878c9/magpie-plugin 20
-bun magpie-plugin/scripts/benchmark.mjs magpie-plugin 20
-bun magpie-plugin/scripts/benchmark-integration.mjs /tmp/magpie-baseline-8b878c9/magpie-plugin 20
-bun magpie-plugin/scripts/benchmark-integration.mjs magpie-plugin 20
-```
-
----
-
-## 🗄️ Legacy / Archive: Python Bridge (`hermes_aipass/`)
-
-The original Python bridge daemon (`hermes_aipass/`, port `8792`) is **archived** and is no longer the active development target. It remains in this repository for historical reference and legacy Hermes CLI users.
-
-<details>
-<summary>Show legacy Python bridge commands</summary>
+To reproduce the synthetic benchmarks from the Git root:
 
 ```bash
-# Install & run legacy daemon
-pip install -e .
-freeapi-bridge --port 8792
-
-# Legacy tests & type checks
-python3 -m unittest discover tests
-npx pyright
+mkdir -p /tmp/magpie-baseline
+git archive f851547 magpie-plugin | tar -x -C /tmp/magpie-baseline
+(cd magpie-plugin && bun scripts/benchmark.mjs /tmp/magpie-baseline/magpie-plugin 50)
+(cd magpie-plugin && bun scripts/benchmark.mjs . 50)
 ```
-
-</details>
-
 ---
 
 ## 🙏 Acknowledgements & Attribution

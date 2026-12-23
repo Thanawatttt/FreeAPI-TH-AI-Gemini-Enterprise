@@ -398,15 +398,16 @@ function makeToolCallId() {
 
 export class StreamInterceptor {
   /**
-   * @param {{ allowedTools?: Set<string> | null, gateChars?: number }} [opts]
+   * @param {{ allowedTools?: Set<string> | null, gateChars?: number, refusalPossible?: ((text: string) => boolean) | null }} [opts]
    */
-  constructor({ allowedTools = null, gateChars = 120, validate = null, noThought = false, parseTools = true } = {}) {
+  constructor({ allowedTools = null, gateChars = 120, refusalPossible = null, validate = null, noThought = false, parseTools = true } = {}) {
     this.allowedTools = allowedTools
     this.parseTools = parseTools
     this.validate = validate
     /** @type {string[]} reasons for tool blocks that were held back */
     this.rejected = []
     this.gateChars = gateChars
+    this.refusalPossible = refusalPossible
     this._gated = true
     this._gateBuffer = ""
     this._buffer = ""
@@ -431,7 +432,8 @@ export class StreamInterceptor {
       if (refusalChecker(this._gateBuffer)) {
         throw new RefusalDetected(this._gateBuffer)
       }
-      if (this._gateBuffer.length >= this.gateChars) {
+      if (this._gateBuffer.length >= this.gateChars ||
+          (this.refusalPossible && !this.refusalPossible(this._gateBuffer))) {
         this._gated = false
         const unbuffered = this._gateBuffer
         this._gateBuffer = ""

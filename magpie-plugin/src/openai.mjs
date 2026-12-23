@@ -10,6 +10,7 @@ import {
   deltaPrompt,
   extractToolNames,
   isRefusalText,
+  refusalPossible,
 } from "./prompting.mjs"
 import { StreamInterceptor } from "./streaming.mjs"
 import { validateCall } from "./tool-catalog.mjs"
@@ -254,6 +255,7 @@ async function generate({
       validate: hasTools ? validate : null,
       parseTools: hasTools,
       gateChars: 120,
+      refusalPossible,
     })
     let session = convId
     let calls = 0
@@ -323,6 +325,22 @@ async function generate({
   return session
 }
 
+async function generateWithExpiredSessionFallback(options) {
+  try {
+    return await generate(options)
+  } catch (error) {
+    if (!options.conversationId || ![400, 404].includes(error?.status) || options.sink.started()) {
+      throw error
+    }
+    options.sessions.invalidate(options.sessionKey)
+    return generate({
+      ...options,
+      conversationId: "",
+      prompt: bootstrapPrompt(options.messages, options.tools),
+    })
+  }
+}
+
 function buildAssistantMessage(text, thought, calls) {
   /** @type {Record<string, any>} */
   const m = { role: "assistant", content: text || (calls.length > 0 ? null : "") }
@@ -340,8 +358,8 @@ async function handleNonStreaming({
   const calls = []
   let session
   try {
-    session = await generate({
-      client, conversationId, prompt, tools, requireTool, allowedTools, signal, retryDelayMs, maxRetries,
+    session = await generateWithExpiredSessionFallback({
+      client, sessions, sessionKey, conversationId, prompt, messages, tools, requireTool, allowedTools, signal, retryDelayMs, maxRetries,
       sink: {
         thought: (s) => { thought += s },
         text: (s) => { text += s },
@@ -416,10 +434,13 @@ function handleStreaming({
             : deltaPrompt(prepared.tailMessages, tools)
           let session
           try {
-            session = await generate({
+            session = await generateWithExpiredSessionFallback({
             client,
+            sessions,
+            sessionKey,
             conversationId: prepared.conversationId || "",
             prompt,
+            messages,
             tools,
             requireTool,
             allowedTools,
