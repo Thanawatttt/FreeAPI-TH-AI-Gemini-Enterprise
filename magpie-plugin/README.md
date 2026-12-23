@@ -6,12 +6,12 @@ Runs 100% inside Magpie's Bun runtime — **no Python bridge daemon required**.
 
 ## Features
 
-- **Direct Discovery Engine Streaming**: XSRF → HS256 JWT (Web Crypto) → `widgetStreamAssist` incremental JSON stream parser
-- **Real-time OpenAI SSE**: Streams `delta.content`, `delta.reasoning_content`, and `delta.tool_calls`
-- **Tool-Call Framing & Parsing**: Supports `<tool_call>{...}</tool_call>` and `@@HERMES_TOOL_CALL@@` sentinel protocols
-- **Reasoning / Thought Separation**: Splits `<thought>`/`<think>`/`<reasoning>` and `**Thinking**` blocks into `reasoning_content`
-- **Session Reuse**: In-memory LRU prefix-fingerprint cache for multi-turn delta prompts
-- **Hybrid Authentication**: Browser CDP auto-sync (port `9222`), macOS Keychain migration fallback (`hermes-aipass-auth`), or manual paste (Cookie header / cURL / JSON)
+- **Direct Discovery Engine Streaming**: XSRF → HS256 JWT (Web Crypto) → incremental UTF-8 `parseJsonStream` over `widgetStreamAssist` (`toolsSpec` enabled by default)
+- **Generation-Scoped Auth & Caching**: Preserves caches on equivalent credential updates, drops stale caches/in-flight work on real auth changes, isolates `SessionStore` per `(client, generation)`, and guards 401 refresh/retry paths against cross-account races
+- **Single-Flight Concurrency & Fast Catalog**: Deduplicates concurrent JWT and portal catalog requests with abort isolation; known models stream without blocking on catalog discovery
+- **Safe Real-Time SSE (`gateChars: 120`)**: Streams `delta.content`, `delta.reasoning_content`, and declared `delta.tool_calls` with incremental line-anchored Markdown code masking, strict `no tools` / `tool_choice: "none"` handling, and header-only fetch timeouts
+- **Session Reuse**: In-memory LRU prefix-fingerprint cache with per-session FIFO queue and abort cleanup
+- **Hybrid Authentication**: Browser CDP auto-sync (port `9222`), macOS Keychain fallback (`hermes-aipass-auth`), or manual paste (Cookie header / cURL / JSON)
 
 ## Install in Magpie
 
@@ -38,8 +38,12 @@ magpie plugin login gemini-enterprise api
 - `gemini-3.5-flash-lite` (default thinking: `low`)
 - `gemini-3.1-pro-preview` (default thinking: `medium`)
 
+Provider prefixes handled by `normalizeModelId()`: `freeapi-th-ai-gemini-enterprise/`, `freeapi/`, `th-ai/`, `gemini-enterprise/`, `aipass-gemini-enterprise/`, `gemini/`, `aipass/`.
+
 ## Development & Tests
 
 ```bash
 cd magpie-plugin && bun test
 ```
+
+Latest verified suite: **102 pass, 0 fail** (948 `expect()` calls across 24 files). Synthetic before/after benchmarks are stored under [`reports/performance-2026-12-23/`](reports/performance-2026-12-23/report.md).

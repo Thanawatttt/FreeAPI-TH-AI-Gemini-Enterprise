@@ -31,7 +31,7 @@ const XML_THOUGHT_START_RE = /^\s*<(thought|think|reasoning)>/i
 export class RefusalDetected extends Error {
   /** @param {string} raw */
   constructor(raw) {
-    super(`Refusal detected in upstream stream: ${String(raw).slice(0, 100)}`)
+    super("Refusal detected in upstream stream")
     this.name = "RefusalDetected"
     this.raw = raw
   }
@@ -39,12 +39,7 @@ export class RefusalDetected extends Error {
 
 function isThoughtHeader(title) {
   const cleaned = String(title || "").trim().toLowerCase()
-  if (THOUGHT_TITLE_KEYWORDS.has(cleaned)) return true
-  const words = cleaned.split(/\s+/).filter(Boolean)
-  if (words.length > 0 && (words[0].endsWith("ing") || words[words.length - 1].endsWith("ing"))) {
-    return true
-  }
-  return false
+  return THOUGHT_TITLE_KEYWORDS.has(cleaned)
 }
 
 function bracketRunBack(s, i, ch) {
@@ -57,6 +52,170 @@ function bracketRunForward(s, ch) {
   let n = 0
   while (n < s.length && s[n] === ch) n++
   return n
+}
+
+// Incrementally mask Markdown code while preserving source offsets.
+// `state` tracks fenced code state anchored at line start; inline backticks
+// only mask when a matching closing run exists before a blank line/newline.
+function maskCodeIncremental(text, state, final) {
+  if (!state.fence && !text.includes("`") && !text.includes("~")) {
+    return { text, incomplete: false }
+  }
+  let { fence, atLineStart, leadingSpaces } = state
+  let out = ""
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === "\n") {
+      out += "\n"
+      atLineStart = true
+      leadingSpaces = 0
+      i++
+      continue
+    }
+    if (atLineStart && ch === " " && leadingSpaces <= 3) {
+      out += ch
+      leadingSpaces++
+      i++
+      continue
+    }
+    if (fence) {
+      if (atLineStart && leadingSpaces <= 3 && ch === fence[0]) {
+        let end = i + 1
+        while (end < text.length && text[end] === ch) end++
+        const count = end - i
+        if (count >= fence.length) {
+          let ws = end
+          while (ws < text.length && (text[ws] === " " || text[ws] === "\t" || text[ws] === "\r")) ws++
+          if (ws === text.length && !final) {
+            return { text: out, incomplete: true }
+          }
+          if (ws === text.length || text[ws] === "\n") {
+            out += " ".repeat(end - i)
+            fence = ""
+            atLineStart = false
+            i = end
+            continue
+          }
+        }
+        out += " ".repeat(end - i)
+        atLineStart = false
+        i = end
+        continue
+      }
+      out += " "
+      atLineStart = false
+      i++
+      continue
+    }
+    if (atLineStart && leadingSpaces <= 3 && (ch === "`" || ch === "~")) {
+      let end = i + 1
+      while (end < text.length && text[end] === ch) end++
+      const count = end - i
+      if (end === text.length && !final) {
+        return { text: out, incomplete: true }
+      }
+      if (count >= 3) {
+        fence = ch.repeat(count)
+        out += " ".repeat(count)
+        atLineStart = false
+        i = end
+        continue
+      }
+    }
+    if (ch === "`") {
+      let end = i + 1
+      while (end < text.length && text[end] === "`") end++
+      const count = end - i
+      // Search for a matching closing backtick run before newline (or 512 chars)
+      const limit = Math.min(text.length, end + 512)
+      let j = end
+      let foundEnd = -1
+      let hitNewline = false
+      while (j < limit) {
+        if (text[j] === "\n") { hitNewline = true; break }
+        if (text[j] === "`") {
+          let closeEnd = j + 1
+          while (closeEnd < text.length && text[closeEnd] === "`") closeEnd++
+          if (closeEnd - j === count) {
+            foundEnd = closeEnd
+            break
+          }
+          j = closeEnd
+          continue
+        }
+        j++
+      }
+      if (foundEnd >= 0) {
+        out += " ".repeat(foundEnd - i)
+        atLineStart = false
+        i = foundEnd
+        continue
+      }
+      if (!final && !hitNewline && j === text.length) {
+        return { text: out, incomplete: true }
+      }
+      // Unmatched backtick: treat as literal so it never suppresses following tool calls
+      out += text.slice(i, end)
+      atLineStart = false
+      i = end
+      continue
+    }
+    out += ch
+    atLineStart = false
+    i++
+  }
+  return { text: out, incomplete: false }
+}
+
+function safeFenceCut(rest, cut) {
+  while (cut > 0 && (rest[cut - 1] === "`" || rest[cut - 1] === "~")) cut--
+  let s = cut
+  while (s > 0 && rest[s - 1] === " ") s--
+  if (s === 0 || rest[s - 1] === "\n") cut = s
+  return cut
+}
+
+function advanceCodeState(text, state) {
+  let { fence, atLineStart, leadingSpaces } = state
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]
+    if (ch === "\n") {
+      atLineStart = true
+      leadingSpaces = 0
+      i++
+      continue
+    }
+    if (atLineStart && ch === " " && leadingSpaces <= 3) {
+      leadingSpaces++
+      i++
+      continue
+    }
+    if (atLineStart && leadingSpaces <= 3 && (ch === "`" || ch === "~")) {
+      let end = i + 1
+      while (end < text.length && text[end] === ch) end++
+      const count = end - i
+      if (fence) {
+        if (ch === fence[0] && count >= fence.length) {
+          let ws = end
+          while (ws < text.length && (text[ws] === " " || text[ws] === "\t" || text[ws] === "\r")) ws++
+          if (ws === text.length || text[ws] === "\n") {
+            fence = ""
+          }
+        }
+      } else if (count >= 3) {
+        fence = ch.repeat(count)
+      }
+      atLineStart = false
+      i = end
+      continue
+    }
+    atLineStart = false
+    i++
+  }
+  state.fence = fence
+  state.atLineStart = atLineStart
+  state.leadingSpaces = leadingSpaces
 }
 
 /**
@@ -144,6 +303,26 @@ export function findMarker(text, markerType, final = false) {
   return [MARKER_NONE, 0]
 }
 
+function findToolEnd(text, final) {
+  let quoted = false, escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') quoted = false
+      continue
+    }
+    if (ch === '"') { quoted = true; continue }
+    if (ch === "<" || ch === "@") {
+      const [index, length] = findMarker(text.slice(i), "end", final)
+      if (index === 0) return [i, length]
+      if (index === MARKER_INCOMPLETE) return [MARKER_INCOMPLETE, 0]
+    }
+  }
+  return [MARKER_NONE, 0]
+}
+
 function stripFences(raw) {
   let s = String(raw || "").trim()
   if (s.startsWith("```json")) s = s.slice(7).trim()
@@ -221,17 +400,17 @@ export class StreamInterceptor {
   /**
    * @param {{ allowedTools?: Set<string> | null, gateChars?: number }} [opts]
    */
-  constructor({ allowedTools = null, gateChars = 120, validate = null, noThought = false } = {}) {
+  constructor({ allowedTools = null, gateChars = 120, validate = null, noThought = false, parseTools = true } = {}) {
     this.allowedTools = allowedTools
+    this.parseTools = parseTools
     this.validate = validate
     /** @type {string[]} reasons for tool blocks that were held back */
     this.rejected = []
-    /** raw model text (for debugging) */
-    this.raw = ""
     this.gateChars = gateChars
     this._gated = true
     this._gateBuffer = ""
     this._buffer = ""
+    this._codeState = { fence: "", atLineStart: true, leadingSpaces: 0 }
     this._offset = 0
     this._callIndex = 0
     this._pendingSep = false
@@ -247,7 +426,6 @@ export class StreamInterceptor {
    * @param {(text: string) => boolean} refusalChecker
    */
   feedWithGate(chunk, refusalChecker) {
-    this.raw += chunk
     if (this._gated) {
       this._gateBuffer += chunk
       if (refusalChecker(this._gateBuffer)) {
@@ -395,6 +573,12 @@ export class StreamInterceptor {
       break
     }
 
+    if (!this.parseTools) {
+      contentParts.push(this._buffer.slice(this._offset))
+      this._offset = this._buffer.length
+      return { text: contentParts.join(""), toolCalls: emittedCalls, thought: thoughtParts.join("") }
+    }
+
     // 2. Content & tool-call marker extraction loop
     while (true) {
       if (this._pendingSep) {
@@ -419,28 +603,46 @@ export class StreamInterceptor {
 
       if (!this._inToolBlock) {
         const rest = this._buffer.slice(this._offset)
-        const [start, markerLen] = findMarker(rest, "start", final)
+        const masked = maskCodeIncremental(rest, this._codeState, final)
+        const [start, markerLen] = findMarker(masked.text, "start", final && !masked.incomplete)
 
         if (start === MARKER_INCOMPLETE) break
 
         if (start < 0) {
+          if (masked.incomplete && !final) {
+            const safeCut = safeFenceCut(rest, Math.max(0, masked.text.length - STREAM_KEEP))
+            if (safeCut > 0) {
+              const emitted = rest.slice(0, safeCut)
+              advanceCodeState(emitted, this._codeState)
+              contentParts.push(emitted)
+              this._offset += safeCut
+            }
+            break
+          }
           if (final) {
             if (rest) {
+              advanceCodeState(rest, this._codeState)
               contentParts.push(rest)
               this._offset = this._buffer.length
             }
             break
           }
           if (rest.length > STREAM_KEEP) {
-            const cut = rest.length - STREAM_KEEP
-            contentParts.push(rest.slice(0, cut))
-            this._offset += cut
+            const cut = safeFenceCut(rest, rest.length - STREAM_KEEP)
+            if (cut > 0) {
+              const emitted = rest.slice(0, cut)
+              advanceCodeState(emitted, this._codeState)
+              contentParts.push(emitted)
+              this._offset += cut
+            }
           }
           break
         }
 
         if (start > 0) {
-          contentParts.push(rest.slice(0, start))
+          const emitted = rest.slice(0, start)
+          advanceCodeState(emitted, this._codeState)
+          contentParts.push(emitted)
           this._offset += start
         }
 
@@ -451,7 +653,7 @@ export class StreamInterceptor {
       }
 
       const bodyRest = this._buffer.slice(this._offset)
-      const [endIdx, endMarkerLen] = findMarker(bodyRest, "end", final)
+      const [endIdx, endMarkerLen] = findToolEnd(bodyRest, final)
 
       if (endIdx === MARKER_INCOMPLETE) break
 

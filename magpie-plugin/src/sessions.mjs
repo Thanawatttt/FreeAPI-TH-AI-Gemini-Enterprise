@@ -127,4 +127,8 @@ export class SessionStore {
   clear() {
     this._sessions.clear()
   }
+
+  invalidate(sessionKey) {
+    this._sessions.delete(sessionKey)
+  }
 }

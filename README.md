@@ -1,242 +1,184 @@
-# FreeAPI-TH-AI-Gemini-Enterprise ⚡
+# FreeAPI-TH-AI-Gemini-Enterprise
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue?style=for-the-badge&logo=python&logoColor=white" alt="Python Versions" />
-  <img src="https://img.shields.io/badge/Tests-65%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest&logoColor=white" alt="Tests" />
-  <img src="https://img.shields.io/badge/Types-Pyright%20Strict%200%20Errors-blueviolet?style=for-the-badge&logo=typescript&logoColor=white" alt="Pyright" />
-  <img src="https://img.shields.io/badge/Protocols-OpenAI%20%26%20Anthropic%20SSE-orange?style=for-the-badge" alt="Protocols" />
-  <img src="https://img.shields.io/badge/Security-Local%20Keychain%20Isolated-blue?style=for-the-badge&logo=apple&logoColor=white" alt="Keychain" />
+  <img src="https://img.shields.io/badge/Runtime-Bun%201.3%2B%20(Native%20ESM)-f9f1e1?style=for-the-badge&logo=bun&logoColor=black" alt="Bun Runtime" />
+  <img src="https://img.shields.io/badge/Magpie%20Tests-102%20Passed-success?style=for-the-badge" alt="Magpie Tests" />
+  <img src="https://img.shields.io/badge/Protocol-OpenAI%20SSE-orange?style=for-the-badge" alt="Protocol" />
+  <img src="https://img.shields.io/badge/Auth-Browser%20%2F%20Keychain%20%2F%20Paste-blue?style=for-the-badge" alt="Auth" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
 </p>
 
 <p align="center">
-  <b>High-performance, zero-latency Free API bridge for Gemini Enterprise models via TH-AI Passport.</b><br>
-  Built natively for <b>Hermes Agent</b> (Desktop, CLI, TUI, WebUI), <b>Claude Code</b>, <b>Cursor</b>, <b>Cline</b>, and modern agentic runtimes.
+  Native <b>Magpie / OpenCode</b> provider plugin for <b>Google Gemini Enterprise (TH-AI Passport)</b>.<br>
+  Connects directly to Google Discovery Engine using Web Standard APIs — <b>no local Python daemon required</b>.
 </p>
 
----
-
-## ⚡ Feature Comparison
-
-| Feature | Official Paid Gemini API | FreeAPI-TH-AI-Gemini-Enterprise |
-| :--- | :---: | :---: |
-| **Cost** | 💸 Pay-per-token | 🆓 **100% Free** via TH-AI Passport |
-| **Flagship Reasoning (`gemini-4-argon`)** | ❌ Restricted / Preview | ✅ **Fully Unlocked** (`low` to `max`) |
-| **Chain-of-Thought (CoT) Separation** | ⚠️ Mingled in text stream | ✅ **Clean Separation** (`reasoning_content` / `thinking`) |
-| **Streaming Perceived Latency (TTFT)** | ~800ms - 2s | ⚡ **< 50ms Real-Time SSE** (`STREAM_KEEP = 32`) |
-| **Multi-Client Protocol Support** | Proprietary SDK | 🔀 **OpenAI & Anthropic Compatible** |
-| **Active RAI / Policy Recovery** | Throws 400 / 422 | 🛡️ **Auto-Sanitizing Retry** |
-| **Authentication Flow** | Static API Key | 🔐 **macOS Keychain + Brave Browser Session** |
+> [!NOTE]
+> Active development targets [`magpie-plugin/`](magpie-plugin/). The original Python bridge (`hermes_aipass/`) is kept as **legacy / archive** for reference and backward compatibility.
 
 ---
 
-## 🏗️ System Architecture
+## 🏗️ Current Architecture (`magpie-plugin`)
 
 ```mermaid
 flowchart TD
-    subgraph Clients["Supported Agent Runtimes & IDEs"]
-        H_DESK["🖥️ Hermes Desktop / WebUI"]
-        H_CLI["💻 Hermes CLI / TUI"]
-        CLAUDE["🧠 Claude Code / Cline"]
-        CURSOR["📝 Cursor / Roo-Code"]
+    subgraph Clients["Clients"]
+        MAGPIE["Magpie / OpenCode Host"]
+        OAI["OpenAI-compatible Requests"]
     end
 
-    subgraph Bridge["FreeAPI Local Bridge Daemon (127.0.0.1:8792)"]
-        ROUTER{"🔀 Protocol Router"}
-        INTERCEPT["⚡ StreamInterceptor<br/>(Zero-Latency SSE & Sliding Window)"]
-        COT_GUARD["🧠 Reasoning & RAI Guard<br/>(Separates Thought from Answer)"]
-        SESS_MGR["💾 SessionStore<br/>(Delta Caching & Model Switch Awareness)"]
-        ACC_POOL["🔄 Multi-Account Pool<br/>(Round-Robin & 429 Backoff)"]
+    subgraph Plugin["magpie-plugin (Native Bun ESM)"]
+        ENTRY["index.mjs<br/>GeminiEnterprisePlugin<br/>(client &amp; generation-scoped SessionStore)"]
+        ADAPTER["src/openai.mjs<br/>handleChatCompletions<br/>(SSE &amp; JSON adapter, retry/backoff)"]
+        MODELS["src/models.mjs<br/>normalizeModelId &amp; resolveModel<br/>(fast static path + background refresh)"]
+        QUEUE["src/sessions.mjs + src/queue.mjs<br/>LRU Prefix SessionStore &amp;<br/>per-session FIFO Queue (abort-safe)"]
+        STREAM["src/streaming.mjs<br/>StreamInterceptor (gateChars: 120)<br/>Incremental code masking, thought split,<br/>strict declared-tool validation"]
+        TOOLS["src/tool-catalog.mjs<br/>compactCatalog &amp; validateCall"]
+        CLIENT["src/discovery-engine.mjs<br/>DiscoveryEngineClient<br/>(single-flight JWT &amp; catalog,<br/>generation-guarded 401 refresh,<br/>header-only timeout, parseJsonStream)"]
     end
 
-    subgraph Upstream["Google Gemini Enterprise Infrastructure"]
-        GEMINI_ARGON["💎 gemini-4-argon<br/>(Flagship Agentic & Planning)"]
-        GEMINI_FLASH["⚡ gemini-3.8-flash<br/>(Fast General & Precision Tools)"]
-        GEMINI_PRO["🔬 gemini-3.1-pro-preview<br/>(Deep Math & Coding)"]
+    subgraph Upstream["Google Discovery Engine (TH-AI Passport)"]
+        XSRF["/auth/getoxsrf<br/>→ Web Crypto HS256 JWT"]
+        CREATE["widgetCreateSession"]
+        ASSIST["widgetStreamAssist<br/>(toolsSpec enabled by default)"]
+        PORTAL["Portal HTML<br/>(Dynamic enabled model discovery)"]
     end
 
-    H_DESK -->|OpenAI SSE /v1/chat/completions| ROUTER
-    H_CLI -->|OpenAI SSE /v1/chat/completions| ROUTER
-    CURSOR -->|OpenAI SSE /v1/chat/completions| ROUTER
-    CLAUDE -->|Anthropic Messages /v1/messages| ROUTER
+    MAGPIE --> ENTRY
+    OAI --> ADAPTER
+    ENTRY --> ADAPTER
+    ADAPTER --> MODELS
+    ADAPTER --> QUEUE
+    QUEUE --> CLIENT
+    CLIENT --> STREAM
+    STREAM --> TOOLS
 
-    ROUTER --> INTERCEPT
-    INTERCEPT --> COT_GUARD
-    COT_GUARD --> SESS_MGR
-    SESS_MGR --> ACC_POOL
-
-    ACC_POOL -->|Encrypted HTTPS Stream| GEMINI_ARGON
-    ACC_POOL -->|Encrypted HTTPS Stream| GEMINI_FLASH
-    ACC_POOL -->|Encrypted HTTPS Stream| GEMINI_PRO
+    MODELS -.->|background single-flight| PORTAL
+    CLIENT --> XSRF
+    CLIENT --> CREATE
+    CLIENT --> ASSIST
 ```
+
+---
+
+## ✨ Key Capabilities & Reliability Hardening
+
+- **Direct Discovery Engine Streaming**: Exchanges session cookies for an HS256 JWT via Web Crypto, creates/reuses conversations, and streams responses through an incremental UTF-8 JSON parser (`parseJsonStream`).
+- **Generation-Scoped Auth & Cache Isolation**:
+  - `updateAuth()` preserves JWT and model caches when equivalent credentials are supplied (including reordered cookie keys).
+  - Real credential changes increment `_generation`, drop old caches/in-flight requests, and isolate `SessionStore` per `(client, generation)` via `WeakMap`.
+  - 401 refresh/retry paths in `_loadModels`, `_loadJwt`, `createConversation`, and `sendStream` verify `generation === this._generation` so a stale 401 from Account A cannot overwrite Account B or retry under Account B's credentials.
+- **Single-Flight Concurrency & Non-Blocking Catalog**:
+  - Concurrent JWT and catalog requests share one upstream call; aborting one waiter does not cancel other waiters.
+  - Known models (via shared `normalizeModelId()` / `MODEL_PREFIXES`) serve immediately without blocking response headers on catalog discovery, triggering background refresh when stale.
+- **Safe Streaming & Tool Parsing (`gateChars: 120`)**:
+  - `no tools` or `tool_choice: "none"` disables tool parsing completely (`parseTools: false`).
+  - Incremental line-anchored code masking keeps fenced (` ``` ` / `~~~`, including nested fences) and matched inline code examples literal without leaking thought-block backticks or letting unmatched backticks suppress real tool calls.
+  - `StreamInterceptor` separates explicit `<thought>`/`<think>`/`<reasoning>` blocks from ordinary Markdown headings without duplicating content into `reasoning_content`.
+  - `sendStream()` clears its header timeout once response headers arrive so legitimate long streams keep running while caller aborts remain active.
+- **Enterprise Tools Preserved**: `toolsSpec` (`serverTools`) remains enabled by default for Discovery Engine data stores and tool registry access.
+- **Privacy-Safe Debugging**: `debugDump` logs counts only (no raw assistant response text), and `RefusalDetected` scrubs raw text from error messages.
+
+---
+
+## 📊 Verified Synthetic Benchmarks
+
+Measured with Bun `1.3.13`, synthetic mock transport (`20` rounds after `20` warmup rounds). Full raw results and reproduction scripts are in [`magpie-plugin/reports/performance-2026-12-23/`](magpie-plugin/reports/performance-2026-12-23/report.md).
+
+| Scenario | Before p50 / p95 (ms) | After p50 / p95 (ms) | Notes |
+|---|---:|---:|---|
+| SSE first text (adapter wait) | 23.358 / 25.956 | 0.042 / 0.091 | Non-blocking catalog path |
+| JSON total (adapter wait) | 21.873 / 22.788 | 0.061 / 0.078 | Fast catalog path |
+| JSON parser 1 MiB (16 KiB chunks) | 56.741 / 60.265 | 3.892 / 4.314 | Incremental cursor |
+| Integration `cold` (n=20) | 76.621 / 84.988 | 53.23 / 59.62 | 0 errors |
+| Integration `continued` (n=20) | 23.073 / 26.571 | 22.735 / 26.201 | catalog / jwt / create = **0** |
+| Integration `parallel_2` (n=40) | 75.399 / 81.993 | 53.919 / 59.337 | catalog / jwt **40 → 20** |
+| Integration `parallel_4` (n=80) | 77.1 / 84.668 | 53.948 / 56.707 | catalog / jwt **80 → 20** |
+| 32 KiB stream w/ leading `` `x` `` (64 B chunks) | 157.59 (review repro) | 2.13 (`review-fixes`) | Incremental code masking |
+
+> **Scope note:** These benchmarks measure local adapter, parser, caching, and concurrency behavior under synthetic transport — not live Google upstream latency. Session pre-warming remains intentionally disabled until upstream session lifetime and quota limits are verified.
 
 ---
 
 ## 🎯 Model Matrix
 
-| Model ID | Provider Prefix Formats | Display Name | Role & Reasoning Configurations | Context Window |
-| :--- | :--- | :--- | :--- | :---: |
-| `gemini-4-argon` | `freeapi/gemini-4-argon`<br>`gemini-enterprise/gemini-4-argon` | **Gemini 4 Argon** 👑 | Flagship: Multi-step planning, high reasoning (`low`, `medium`, `high`, `max`) | 1,000,000 |
-| `gemini-3.8-flash` | `freeapi/gemini-3.8-flash`<br>`gemini-enterprise/gemini-3.8-flash` | **Gemini 3.8 Flash** ⭐ *(Default)* | Versatile daily driver: High speed, optimal tool use & precision (`low`, `medium`, `high`) | 1,000,000 |
-| `gemini-3.5-flash` | `freeapi/gemini-3.5-flash` | **Gemini 3.5 Flash** | Balanced general-purpose model (`low`, `medium`, `high`) | 1,000,000 |
-| `gemini-3.5-flash-lite` | `freeapi/gemini-3.5-flash-lite` | **Gemini 3.5 Flash Lite** | Ultra-fast zero-overhead responses (`low`, `medium`, `high`) | 1,000,000 |
-| `gemini-3.1-pro-preview` | `freeapi/gemini-3.1-pro-preview` | **Gemini 3.1 Pro Preview** | Deep mathematics, advanced code generation & syntax repair (`low`, `medium`, `high`, `max`) | 1,000,000 |
+Supported prefixes stripped by `normalizeModelId()`: `freeapi-th-ai-gemini-enterprise/`, `freeapi/`, `th-ai/`, `gemini-enterprise/`, `aipass-gemini-enterprise/`, `gemini/`, `aipass/`.
+
+| Model ID | Display Name | Thinking Levels | Context Window |
+| :--- | :--- | :--- | :---: |
+| `gemini-4-argon` | **Gemini 4 Argon** | `low`, `medium`, `high`, `max` | 1,048,576 |
+| `gemini-3.8-flash` | **Gemini 3.8 Flash** *(Default)* | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.5-flash` | **Gemini 3.5 Flash** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.5-flash-lite` | **Gemini 3.5 Flash Lite** | `low`, `medium`, `high` | 1,048,576 |
+| `gemini-3.1-pro-preview` | **Gemini 3.1 Pro Preview** | `low`, `medium`, `high`, `max` | 1,048,576 |
+
+Dynamic models enabled on the authenticated TH-AI Passport portal are discovered in the background and merged with the built-in catalog.
 
 ---
 
-## 🖥️ Live Terminal Showcase
-
-```
-$ hermes -m gemini-enterprise/gemini-3.8-flash -z "วิเคราะห์สถาปัตยกรรมระบบนี้"
-
-⚡ Connecting to FreeAPI Bridge [127.0.0.1:8792]...
-🧠 [Reasoning Stream]
-   • Analyzing repository file layout and session lifecycle...
-   • Verifying zero-latency stream chunk boundaries...
-   • Synthesizing architectural summary in Thai...
-
-ข้อสรุปสถาปัตยกรรมระบบ:
-1. การสตรีมแบบ Zero-Latency: ใช้ StreamInterceptor ส่งโทเค็นแบบ Real-time SSE ทันที
-2. แยก Chain-of-Thought อิสระ: ความคิดจะไม่หลุดออกมาปะปนกับข้อความคำตอบ
-3. ป้องกัน RAI Policy: จัดการ Content Policy Violation อัตโนมัติด้วยระบบ Auto-retry
-```
-
----
-
-## 🚀 Quickstart
-
-### 1. Setup & Authenticate
-
-Both `hermes freeapi` and `hermes aipass` commands are supported natively:
+## 🚀 Quickstart (Magpie Plugin)
 
 ```bash
-# 1. Register provider configuration & set as default
-hermes freeapi setup --set-default
+# 1. Install plugin from local checkout
+magpie plugin add ./magpie-plugin
 
-# 2. Authenticate through Brave Browser (port 9222 session extraction)
-hermes freeapi login
+# 2. Verify installation metadata
+magpie plugin list --json
+
+# 3. Sign in (browser auto-detect, Keychain fallback, or paste credential)
+magpie plugin login gemini-enterprise
 ```
 
-### 2. Interactive Usage
-
-```bash
-# Run one-off prompt
-hermes -m gemini-enterprise/gemini-3.8-flash -z "สรุปข่าวเทคโนโลยีวันนี้"
-
-# Interactive CLI session with Flagship Reasoning
-hermes -m gemini-enterprise/gemini-4-argon
-
-# Or inside Hermes Desktop / TUI chat:
-/model gemini-enterprise/gemini-3.8-flash
-```
-
----
-
-## 🪶 Magpie / OpenCode Plugin
-
-This repository also includes a native Bun plugin that connects Magpie/OpenCode directly to Gemini Enterprise through Discovery Engine streaming. It runs without the Python bridge daemon and discovers enabled models from the authenticated TH-AI Passport portal, with a built-in catalog as fallback.
-
-- [Plugin README and setup instructions](magpie-plugin/README.md)
-- Install from a local checkout: `magpie plugin add ./magpie-plugin`
-- Sign in: `magpie plugin login gemini-enterprise`
-- Run its test suite: `cd magpie-plugin && bun test`
-
-The Python bridge and the Magpie plugin are separate integrations; choose the plugin when you want a native Magpie/OpenCode provider.
-
----
-
-## 🔌 Integration with Third-Party Clients & General Agents
-
-You can run the bridge as a standalone daemon for **any** AI agent, IDE, or script without requiring Hermes CLI:
-
-```bash
-# Install package
-pip install -e .
-
-# Start bridge directly
-freeapi-bridge --port 8792
-```
-
-### 1. Claude Code
-Add to your environment:
-```bash
-export ANTHROPIC_BASE_URL="http://127.0.0.1:8792"
-export ANTHROPIC_API_KEY="freeapi"
-claude
-```
-
-### 2. Cursor / VS Code (Continue / Roo-Code / Cline)
-* **Model Name**: `gemini-4-argon` or `gemini-3.8-flash`
-* **OpenAI Base URL**: `http://127.0.0.1:8792/v1`
-* **API Key**: `freeapi` (any non-empty string)
-
-### 3. OpenAI Official Python / Node SDK
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8792/v1", api_key="freeapi")
-response = client.chat.completions.create(
-    model="gemini-3.8-flash",
-    messages=[{"role": "user", "content": "Explain quantum computing in simple terms"}],
-)
-print(response.choices[0].message.content)
-```
-
-### 4. LiteLLM / LangChain / LlamaIndex
-```bash
-export OPENAI_API_BASE="http://127.0.0.1:8792/v1"
-export OPENAI_API_KEY="freeapi"
-litellm --model openai/gemini-3.8-flash
-```
-
----
-
-## 🔒 Security & Privacy Guarantees
-
-- **Strict Loopback Binding**: The bridge binds exclusively to `127.0.0.1` and refuses to bind to public IP interfaces.
-- **Zero Credential Exfiltration**: All session tokens and cookies are retained in local OS storage (macOS Keychain or permission-restricted container file). No telemetry or credentials are sent outside direct Google/AiPASS endpoints.
-- **Sanitized Multi-Tenant Isolation**: The bridge supports configurable tenant IDs via `AIPASS_DISCOVERY_ENGINE_CID` without exposing private organization settings.
-
----
-
-## 🛠️ Diagnostics & Management Commands
-
-```bash
-# Check daemon health, port listener & token status
-hermes freeapi status
-
-# Run configuration and upstream compatibility diagnostics
-hermes freeapi doctor
-
-# List all supported Gemini Enterprise models & reasoning levels
-hermes freeapi models
-
-# Restart local proxy daemon
-hermes freeapi restart
-
-# Delete local credentials and purge session state
-hermes freeapi logout
-```
+See [`magpie-plugin/README.md`](magpie-plugin/README.md) for detailed plugin options and auth methods.
 
 ---
 
 ## 🧪 Testing & Verification
 
-The test suite runs 65 targeted unit tests with strict 100% pass guarantee and strict Pyright static type checking:
+```bash
+cd magpie-plugin
+bun test
+```
+
+Latest verified suite: **102 pass, 0 fail** (948 `expect()` calls across 24 test files).
+
+To reproduce the synthetic benchmarks:
 
 ```bash
-# Run full unit test suite
-python3 -m unittest discover tests
+mkdir -p /tmp/magpie-baseline-8b878c9
+git archive 8b878c9 magpie-plugin | tar -x -C /tmp/magpie-baseline-8b878c9
+bun magpie-plugin/scripts/benchmark.mjs /tmp/magpie-baseline-8b878c9/magpie-plugin 20
+bun magpie-plugin/scripts/benchmark.mjs magpie-plugin 20
+bun magpie-plugin/scripts/benchmark-integration.mjs /tmp/magpie-baseline-8b878c9/magpie-plugin 20
+bun magpie-plugin/scripts/benchmark-integration.mjs magpie-plugin 20
+```
 
-# Strict type checking (0 errors, 0 warnings)
+---
+
+## 🗄️ Legacy / Archive: Python Bridge (`hermes_aipass/`)
+
+The original Python bridge daemon (`hermes_aipass/`, port `8792`) is **archived** and is no longer the active development target. It remains in this repository for historical reference and legacy Hermes CLI users.
+
+<details>
+<summary>Show legacy Python bridge commands</summary>
+
+```bash
+# Install & run legacy daemon
+pip install -e .
+freeapi-bridge --port 8792
+
+# Legacy tests & type checks
+python3 -m unittest discover tests
 npx pyright
 ```
+
+</details>
 
 ---
 
 ## 🙏 Acknowledgements & Attribution
 
-Special thanks and sincere appreciation to [Chayawat Chommatchaya (Yeet2042)](https://github.com/Yeet2042) for creating the foundational project [hermes-aipass](https://github.com/Yeet2042/hermes-aipass) — the original inspiration and ancestor codebase ("ศาลตั้งต้น") that made this Gemini Enterprise bridge possible.
+Special thanks to [Chayawat Chommatchaya (Yeet2042)](https://github.com/Yeet2042) for creating the foundational project [hermes-aipass](https://github.com/Yeet2042/hermes-aipass) — the original inspiration and ancestor codebase that made this Gemini Enterprise integration possible.
 
 ---
 

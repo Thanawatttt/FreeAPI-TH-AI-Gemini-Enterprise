@@ -9,6 +9,29 @@ import {
   DEFAULT_TENANT_ID,
 } from "./auth.mjs"
 
+function waitForShared(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener("abort", abort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+  })
+}
+
+function requestDeadline(signal, timeoutMs) {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+function retryAfterMs(response) {
+  const value = response.headers.get("retry-after")
+  if (!value) return undefined
+  const seconds = Number(value)
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now()
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined
+}
+
 export const DISCOVERY_ENGINE_BASE =
   "https://content-us-discoveryengine.googleapis.com/v1alpha/locations/us"
 export const AUTH_PORTAL_BASE = "https://vertexaisearch.cloud.google"
@@ -26,12 +49,13 @@ const DEFAULT_DATA_STORES = [
 export class ProtocolError extends Error {
   /**
    * @param {string} message
-   * @param {{ status?: number }} [opts]
+   * @param {{ status?: number, retryAfterMs?: number }} [opts]
    */
-  constructor(message, { status } = {}) {
+  constructor(message, { status, retryAfterMs } = {}) {
     super(message)
     this.name = "ProtocolError"
     this.status = status
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -115,86 +139,56 @@ export async function signHs256Jwt(
  */
 export async function* parseJsonStream(body) {
   const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ""
-
-  const drainObjects = () => {
-    /** @type {Record<string, any>[]} */
-    const objects = []
-    while (true) {
-      // Strip leading array brackets, whitespace, commas, or XSSI prefix
-      buffer = buffer.replace(/^[\s\[,\]]+/, "")
-      if (!buffer) break
-      if (buffer[0] !== "{") {
-        const nextBrace = buffer.indexOf("{")
-        if (nextBrace < 0) {
-          buffer = ""
-          break
-        }
-        buffer = buffer.slice(nextBrace)
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let parts = [], depth = 0, inString = false, escaped = false
+  let doneReading = false, array = false, closed = false, seen = false, comma = false, size = 0
+  function* scan(chunk) {
+    let start = depth ? 0 : -1
+    for (let i = 0; i < chunk.length; i++) {
+      const ch = chunk[i]
+      if (!depth) {
+        if (/\s/.test(ch)) continue
+        if (ch === "[" && !seen && !array && !closed) { array = true; continue }
+        if (ch === "]" && array && !closed && !comma) { closed = true; continue }
+        if (ch === "," && seen && !comma && !closed) { comma = true; continue }
+        if (ch !== "{" || closed || (array && seen && !comma)) throw new ProtocolError("Invalid JSON stream framing")
+        start = i
+        depth = 1
+        comma = false
+        continue
       }
-
-      let depth = 0
-      let inString = false
-      let escaped = false
-      let endIdx = -1
-
-      for (let i = 0; i < buffer.length; i++) {
-        const ch = buffer[i]
-        if (inString) {
-          if (escaped) {
-            escaped = false
-          } else if (ch === "\\") {
-            escaped = true
-          } else if (ch === '"') {
-            inString = false
-          }
-          continue
-        }
-        if (ch === '"') {
-          inString = true
-        } else if (ch === "{") {
-          depth++
-        } else if (ch === "}") {
-          depth--
-          if (depth === 0) {
-            endIdx = i
-            break
-          }
-        }
-      }
-
-      if (endIdx < 0) break // need more data
-      const slice = buffer.slice(0, endIdx + 1)
-      buffer = buffer.slice(endIdx + 1)
-      try {
-        const parsed = JSON.parse(slice)
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          objects.push(parsed)
-        }
-      } catch {
-        // skip malformed object fragment
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === "\\") escaped = true
+        else if (ch === '"') inString = false
+      } else if (ch === '"') inString = true
+      else if (ch === "{") depth++
+      else if (ch === "}" && --depth === 0) {
+        parts.push(chunk.slice(start, i + 1))
+        let object
+        try { object = JSON.parse(parts.join("")) }
+        catch { throw new ProtocolError("Malformed JSON object in stream") }
+        parts = []; size = 0; start = -1; seen = true
+        yield object
       }
     }
-    return objects
+    if (depth && start >= 0) {
+      const part = chunk.slice(start)
+      size += part.length
+      if (size > 16 * 1024 * 1024) throw new ProtocolError("JSON stream object exceeds size limit")
+      parts.push(part)
+    }
   }
-
   try {
     while (true) {
       const { value, done } = await reader.read()
-      if (done) break
-      if (value) {
-        buffer += decoder.decode(value, { stream: true })
-        for (const obj of drainObjects()) {
-          yield obj
-        }
-      }
+      if (done) { doneReading = true; break }
+      if (value) yield* scan(decoder.decode(value, { stream: true }))
     }
-    buffer += decoder.decode()
-    for (const obj of drainObjects()) {
-      yield obj
-    }
+    yield* scan(decoder.decode())
+    if (depth || (array && !closed) || comma) throw new ProtocolError("Truncated JSON stream")
   } finally {
+    if (!doneReading) await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
@@ -203,8 +197,7 @@ function isAuthErrorMessage(msg) {
   return (
     msg.includes("INVALID_CSESIDX") ||
     msg.includes("MISSING_COOKIES") ||
-    msg.includes("HTTP 401") ||
-    msg.includes("HTTP 403")
+    msg.includes("HTTP 401")
   )
 }
 
@@ -235,21 +228,36 @@ export class DiscoveryEngineClient {
     this._cachedJwt = null
     /** @type {{ models: any[], expMs: number } | null} */
     this._cachedModels = null
+    this._generation = 0
+    this._modelsFlight = null
+    this._jwtFlight = null
   }
 
   /** @param {import('./auth.mjs').AuthState} next */
   updateAuth(next) {
+    const oldCookies = this.auth?.cookies || {}
+    const newCookies = next?.cookies || {}
+    const oldKeys = Object.keys(oldCookies)
+    const unchanged = (this.auth?.tenant_id || DEFAULT_TENANT_ID) === (next?.tenant_id || DEFAULT_TENANT_ID) &&
+      (this.auth?.csesidx || DEFAULT_CSESIDX) === (next?.csesidx || DEFAULT_CSESIDX) &&
+      oldKeys.length === Object.keys(newCookies).length &&
+      oldKeys.every((key) => Object.hasOwn(newCookies, key) && oldCookies[key] === newCookies[key])
     this.auth = next
     if (next.csesidx) this.csesidx = next.csesidx
     if (next.tenant_id) this.tenantId = next.tenant_id
+    if (unchanged) return
+    this._generation++
+    this._modelsFlight = null
+    this._jwtFlight = null
     this._cachedJwt = null
     this._cachedModels = null
   }
 
-  async _tryRefresh() {
-    if (!this.refreshAuth) return false
+  async _tryRefresh(expectedGeneration = this._generation) {
+    if (!this.refreshAuth || expectedGeneration !== this._generation) return false
     try {
       const refreshed = await this.refreshAuth()
+      if (expectedGeneration !== this._generation) return false
       if (refreshed) {
         this.updateAuth(refreshed)
         return true
@@ -267,7 +275,31 @@ export class DiscoveryEngineClient {
    * @param {AbortSignal} [signal]
    * @returns {Promise<import('./models.mjs').ModelSpec[]>}
    */
+  cachedModels() {
+    return this._cachedModels?.models
+  }
+
+  refreshModelsInBackground() {
+    if (this.auth?.cookies && Object.keys(this.auth.cookies).length &&
+        (!this._cachedModels || Date.now() >= this._cachedModels.expMs) &&
+        Date.now() >= (this._modelsRetryAt || 0)) {
+      void this.fetchAvailableModels().catch(() => {})
+    }
+  }
+
   async fetchAvailableModels(signal) {
+    if (signal?.aborted) throw signal.reason
+    if (!this._modelsFlight) {
+      const generation = this._generation
+      const flight = this._loadModels(generation).finally(() => {
+        if (this._modelsFlight === flight) this._modelsFlight = null
+      })
+      this._modelsFlight = flight
+    }
+    return waitForShared(this._modelsFlight, signal)
+  }
+
+  async _loadModels(generation) {
     const nowMs = Date.now()
     if (this._cachedModels && nowMs < this._cachedModels.expMs) {
       return this._cachedModels.models
@@ -290,11 +322,11 @@ export class DiscoveryEngineClient {
             Referer: `${AUTH_PORTAL_BASE}/`,
             Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           },
-          signal: signal ?? AbortSignal.timeout(this.timeoutMs),
+          signal: AbortSignal.timeout(this.timeoutMs),
         })
 
-        if (resp.status === 401 || resp.status === 403) {
-          if (attempt === 1 && (await this._tryRefresh())) continue
+        if (resp.status === 401) {
+          if (attempt === 1 && generation === this._generation && (await this._tryRefresh(generation))) continue
         }
 
         if (!resp.ok) {
@@ -304,16 +336,18 @@ export class DiscoveryEngineClient {
         const html = await resp.text()
         const dynamic = parseModelsFromPortalHtml(html)
         const merged = mergeModels(dynamic, GEMINI_ENTERPRISE_MODELS)
+        if (generation !== this._generation) return merged
         this._cachedModels = {
           models: merged,
           expMs: nowMs + 3600000,
         }
         return merged
       } catch (err) {
-        if (attempt === 1 && isAuthErrorMessage(err.message) && (await this._tryRefresh())) {
+        if (attempt === 1 && err.status !== 403 && isAuthErrorMessage(err.message) && generation === this._generation && (await this._tryRefresh(generation))) {
           continue
         }
         // On failure, fall back to static list
+        if (generation === this._generation) this._modelsRetryAt = Date.now() + 30000
         return GEMINI_ENTERPRISE_MODELS
       }
     }
@@ -326,6 +360,19 @@ export class DiscoveryEngineClient {
    * @returns {Promise<string>}
    */
   async getJwt(signal) {
+    if (signal?.aborted) throw signal.reason
+    if (this._cachedJwt && Date.now() < this._cachedJwt.expMs - 30_000) return this._cachedJwt.token
+    if (!this._jwtFlight) {
+      const generation = this._generation
+      const flight = this._loadJwt(generation).finally(() => {
+        if (this._jwtFlight === flight) this._jwtFlight = null
+      })
+      this._jwtFlight = flight
+    }
+    return waitForShared(this._jwtFlight, signal)
+  }
+
+  async _loadJwt(generation) {
     const nowMs = Date.now()
     if (this._cachedJwt && nowMs < this._cachedJwt.expMs - 30_000) {
       return this._cachedJwt.token
@@ -341,16 +388,16 @@ export class DiscoveryEngineClient {
           Referer: `${AUTH_PORTAL_BASE}/`,
           Accept: "*/*",
         },
-        signal: signal ?? AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(this.timeoutMs),
       })
 
       if (!resp.ok) {
         const detail = await resp.text().catch(() => "")
         const err = new ProtocolError(
           `Google Discovery Engine auth returned HTTP ${resp.status}: ${detail.slice(0, 400)}`,
-          { status: resp.status }
+          { status: resp.status, retryAfterMs: retryAfterMs(resp) }
         )
-        if (attempt === 1 && isAuthErrorMessage(err.message) && (await this._tryRefresh())) {
+        if (attempt === 1 && resp.status !== 403 && isAuthErrorMessage(err.message) && generation === this._generation && (await this._tryRefresh(generation))) {
           continue
         }
         throw err
@@ -372,14 +419,14 @@ export class DiscoveryEngineClient {
         const err = new ProtocolError(
           `Failed to obtain XSRF token or keyId: ${msg}`
         )
-        if (attempt === 1 && isAuthErrorMessage(msg) && (await this._tryRefresh())) {
+        if (attempt === 1 && isAuthErrorMessage(msg) && generation === this._generation && (await this._tryRefresh(generation))) {
           continue
         }
         throw err
       }
 
       const jwt = await signHs256Jwt(xsrfToken, keyId, this.csesidx, Math.floor(nowMs / 1000))
-      this._cachedJwt = { token: jwt, expMs: nowMs + 270_000 }
+      if (generation === this._generation) this._cachedJwt = { token: jwt, expMs: nowMs + 270_000 }
       return jwt
     }
 
@@ -392,6 +439,7 @@ export class DiscoveryEngineClient {
    * @returns {Promise<string>}
    */
   async createConversation(signal) {
+    const generation = this._generation
     for (let attempt = 1; attempt <= 2; attempt++) {
       const jwt = await this.getJwt(signal)
       const body = {
@@ -412,7 +460,7 @@ export class DiscoveryEngineClient {
             "User-Agent": USER_AGENT,
           },
           body: JSON.stringify(body),
-          signal: signal ?? AbortSignal.timeout(this.timeoutMs),
+          signal: requestDeadline(signal, this.timeoutMs),
         }
       )
 
@@ -420,14 +468,11 @@ export class DiscoveryEngineClient {
         const detail = await resp.text().catch(() => "")
         const err = new ProtocolError(
           `widgetCreateSession returned HTTP ${resp.status}: ${detail.slice(0, 400)}`,
-          { status: resp.status }
+          { status: resp.status, retryAfterMs: retryAfterMs(resp) }
         )
-        if (
-          attempt === 1 &&
-          (resp.status === 401 || resp.status === 403) &&
-          (this._cachedJwt = null, await this._tryRefresh())
-        ) {
-          continue
+        if (attempt === 1 && resp.status === 401 && generation === this._generation) {
+          this._cachedJwt = null
+          if (await this._tryRefresh(generation)) continue
         }
         throw err
       }
@@ -452,6 +497,7 @@ export class DiscoveryEngineClient {
    * @returns {AsyncGenerator<{ text: string, sessionName: string }, void, unknown>}
    */
   async *sendStream(conversationId, prompt, opts = {}) {
+    const generation = this._generation
     let sessionName = conversationId
     let resp = null
 
@@ -486,34 +532,45 @@ export class DiscoveryEngineClient {
         },
       }
 
-      const res = await this.fetchImpl(
-        `${DISCOVERY_ENGINE_BASE}/widgetStreamAssist`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${jwt}`,
-            "X-Goog-Api-Client": API_CLIENT_HEADER,
-            Origin: AUTH_PORTAL_BASE,
-            Referer: `${AUTH_PORTAL_BASE}/`,
-            "User-Agent": USER_AGENT,
-          },
-          body: JSON.stringify(body),
-          signal: opts.signal,
-        }
-      )
+      const headerAbort = new AbortController()
+      const headerTimer = setTimeout(() => {
+        headerAbort.abort(new DOMException(`Timed out waiting for stream headers after ${this.timeoutMs}ms`, "TimeoutError"))
+      }, this.timeoutMs)
+      let res
+      try {
+        const signal = opts.signal ? AbortSignal.any([opts.signal, headerAbort.signal]) : headerAbort.signal
+        res = await this.fetchImpl(
+          `${DISCOVERY_ENGINE_BASE}/widgetStreamAssist`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${jwt}`,
+              "X-Goog-Api-Client": API_CLIENT_HEADER,
+              Origin: AUTH_PORTAL_BASE,
+              Referer: `${AUTH_PORTAL_BASE}/`,
+              "User-Agent": USER_AGENT,
+            },
+            body: JSON.stringify(body),
+            signal,
+          }
+        )
+      } finally {
+        clearTimeout(headerTimer)
+      }
 
       if (!res.ok) {
         const detail = await res.text().catch(() => "")
         const err = new ProtocolError(
           `widgetStreamAssist returned HTTP ${res.status}: ${detail.slice(0, 400)}`,
-          { status: res.status }
+          { status: res.status, retryAfterMs: retryAfterMs(res) }
         )
-        if (attempt === 1 && (res.status === 401 || res.status === 403)) {
+        if (attempt === 1 && res.status === 401 && generation === this._generation) {
           this._cachedJwt = null
-          await this._tryRefresh()
-          sessionName = ""
-          continue
+          if (await this._tryRefresh(generation)) {
+            sessionName = ""
+            continue
+          }
         }
         throw err
       }

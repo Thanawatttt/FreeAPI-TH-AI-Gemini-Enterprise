@@ -12,9 +12,11 @@ export class SessionQueue {
    * @template T
    * @param {string} key
    * @param {() => Promise<T>} fn
+   * @param {AbortSignal} [signal]
    * @returns {Promise<T>}
    */
-  run(key, fn) {
+  run(key, fn, signal) {
+    if (signal?.aborted) return Promise.reject(signal.reason)
     const prev = this._tails.get(key) || Promise.resolve()
     let release
     const next = new Promise((resolve) => {
@@ -23,8 +25,9 @@ export class SessionQueue {
     const chained = prev.then(() => next)
     this._tails.set(key, chained)
 
-    return prev.then(async () => {
+    const execution = prev.then(async () => {
       try {
+        signal?.throwIfAborted()
         return await fn()
       } finally {
         release()
@@ -32,6 +35,12 @@ export class SessionQueue {
           this._tails.delete(key)
         }
       }
+    })
+    if (!signal) return execution
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      execution.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
     })
   }
 }

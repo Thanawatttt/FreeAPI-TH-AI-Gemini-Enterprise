@@ -25,16 +25,20 @@ import { SessionStore } from "./src/sessions.mjs"
 const VIRTUAL_BASE_URL = "https://gemini-enterprise.local/v1"
 
 /**
- * Shared in-memory session store across requests within the plugin host process.
- */
-const sessions = new SessionStore({ maxSessions: 128, ttlMs: 60 * 60 * 1000 })
-
-/**
  * @param {any} ctx
  */
 export async function GeminiEnterprisePlugin(ctx) {
   /** @type {Map<string, DiscoveryEngineClient>} */
   const clientsByKey = new Map()
+  const stores = new WeakMap()
+  const sessionsFor = (client) => {
+    let entry = stores.get(client)
+    if (!entry || entry.generation !== client._generation) {
+      entry = { generation: client._generation, sessions: new SessionStore({ maxSessions: 128, ttlMs: 60 * 60 * 1000 }) }
+      stores.set(client, entry)
+    }
+    return entry.sessions
+  }
 
   /**
    * @param {() => Promise<any> | any} getAuth
@@ -123,7 +127,7 @@ export async function GeminiEnterprisePlugin(ctx) {
                   )
                 }
               }
-              return handleChatCompletions(request, { client, sessions })
+              return handleChatCompletions(request, { client, sessions: sessionsFor(client) })
             }
 
             return Response.json(
@@ -157,10 +161,6 @@ export async function GeminiEnterprisePlugin(ctx) {
       id: PROVIDER_ID,
       npm: NPM_ADAPTER,
       models: async () => {
-        if (cachedClient) {
-          const catalog = await cachedClient.fetchAvailableModels()
-          return buildMagpieModels(catalog)
-        }
         return buildMagpieModels()
       },
     },

@@ -176,13 +176,11 @@ export function mergeModels(dynamicModels, staticModels = GEMINI_ENTERPRISE_MODE
 }
 
 /**
- * Strip known provider prefixes and resolve to a canonical model spec.
+ * Strip known provider prefixes from a model ID.
  * @param {string} modelId
- * @param {ModelSpec[]} [catalog]
- * @returns {ModelSpec}
+ * @returns {string}
  */
-export function resolveModel(modelId, catalog = GEMINI_ENTERPRISE_MODELS) {
-  const list = Array.isArray(catalog) && catalog.length > 0 ? catalog : GEMINI_ENTERPRISE_MODELS
+export function normalizeModelId(modelId) {
   let normalized = String(modelId || "").trim().toLowerCase()
   for (const prefix of MODEL_PREFIXES) {
     if (normalized.startsWith(prefix)) {
@@ -190,6 +188,18 @@ export function resolveModel(modelId, catalog = GEMINI_ENTERPRISE_MODELS) {
       break
     }
   }
+  return normalized
+}
+
+/**
+ * Strip known provider prefixes and resolve to a canonical model spec.
+ * @param {string} modelId
+ * @param {ModelSpec[]} [catalog]
+ * @returns {ModelSpec}
+ */
+export function resolveModel(modelId, catalog = GEMINI_ENTERPRISE_MODELS) {
+  const list = Array.isArray(catalog) && catalog.length > 0 ? catalog : GEMINI_ENTERPRISE_MODELS
+  const normalized = normalizeModelId(modelId)
   return (
     list.find((m) => m.id === normalized) ??
     list.find((m) => m.id === DEFAULT_MODEL_ID) ??

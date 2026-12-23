@@ -4,15 +4,14 @@
  */
 
 import { randomUUID } from "node:crypto"
-import { resolveModel } from "./models.mjs"
+import { GEMINI_ENTERPRISE_MODELS, normalizeModelId, resolveModel } from "./models.mjs"
 import {
   bootstrapPrompt,
   deltaPrompt,
   extractToolNames,
   isRefusalText,
-  sanitizeSafetyText,
 } from "./prompting.mjs"
-import { RefusalDetected, StreamInterceptor } from "./streaming.mjs"
+import { StreamInterceptor } from "./streaming.mjs"
 import { validateCall } from "./tool-catalog.mjs"
 import { debugDump } from "./debug.mjs"
 import { SessionQueue } from "./queue.mjs"
@@ -21,6 +20,34 @@ const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504])
 const DEFAULT_HEARTBEAT_MS = 15000
 const DEFAULT_RETRY_DELAY_MS = 1000
 const DEFAULT_MAX_RETRIES = 2
+
+function argumentError(value, schema, path = "arguments") {
+  if (!schema || typeof schema !== "object") return null
+  const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : []
+  const matches = type => type === "null" ? value === null
+    : type === "array" ? Array.isArray(value)
+    : type === "object" ? value !== null && typeof value === "object" && !Array.isArray(value)
+    : type === "integer" ? Number.isInteger(value)
+    : type === "number" ? typeof value === "number" && Number.isFinite(value)
+    : typeof value === type
+  if (types.length && !types.some(matches)) return `${path} has an invalid type`
+  if (Array.isArray(schema.enum) && !schema.enum.some(v => JSON.stringify(v) === JSON.stringify(value))) return `${path} is not an allowed value`
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const key of schema.required || []) if (!Object.hasOwn(value, key)) return `${path}.${key} is required`
+    for (const [key, child] of Object.entries(schema.properties || {})) {
+      if (!Object.hasOwn(value, key)) continue
+      const error = argumentError(value[key], child, `${path}.${key}`)
+      if (error) return error
+    }
+  }
+  if (Array.isArray(value) && schema.items) {
+    for (let i = 0; i < value.length; i++) {
+      const error = argumentError(value[i], schema.items, `${path}[${i}]`)
+      if (error) return error
+    }
+  }
+  return null
+}
 
 /** @type {WeakMap<object, SessionQueue>} */
 const sessionQueues = new WeakMap()
@@ -107,11 +134,20 @@ export async function handleChatCompletions(
     )
   }
 
-  const catalog = typeof client?.fetchAvailableModels === "function"
-    ? await client.fetchAvailableModels()
-    : undefined
+  const requested = normalizeModelId(body?.model)
+  const known = !requested || GEMINI_ENTERPRISE_MODELS.some(m => m.id === requested)
+  if (known) client?.refreshModelsInBackground?.()
+  const catalog = known ? client?.cachedModels?.() : typeof client?.fetchAvailableModels === "function"
+    ? await client.fetchAvailableModels(request.signal) : undefined
   const model = resolveModel(body?.model || "", catalog)
-  const tools = Array.isArray(body?.tools) ? body.tools : []
+  const declaredTools = Array.isArray(body?.tools) ? body.tools : []
+  const chosenName = typeof body?.tool_choice === "object" ? body.tool_choice?.function?.name : null
+  const tools = body?.tool_choice === "none" ? [] : chosenName
+    ? declaredTools.filter(t => t?.function?.name === chosenName) : declaredTools
+  const requireTool = body?.tool_choice === "required" || Boolean(chosenName)
+  if ((chosenName && !tools.length) || (body?.tool_choice === "required" && !tools.length)) {
+    return Response.json({ error: { message: "Requested tool is unavailable", type: "invalid_request_error" } }, { status: 400 })
+  }
   const allowedTools = extractToolNames(tools)
   const isStream = Boolean(body?.stream)
   const explicitSession =
@@ -126,12 +162,13 @@ export async function handleChatCompletions(
   const queue = queueFor(sessions)
 
   if (!isStream) {
-    return queue.run(sessionKey, () => {
+    return queue.run(sessionKey, async () => {
+      request.signal.throwIfAborted()
       const prepared = sessions.prepare(sessionKey, messages, model.id)
       const basePrompt = prepared.isBootstrap
         ? bootstrapPrompt(messages, tools)
         : deltaPrompt(prepared.tailMessages, tools)
-      return handleNonStreaming({
+      const response = await handleNonStreaming({
         client,
         sessions,
         sessionKey,
@@ -141,13 +178,16 @@ export async function handleChatCompletions(
         messages,
         allowedTools,
         tools,
+        requireTool,
         completionId,
         created,
         signal: request.signal,
         retryDelayMs,
         maxRetries,
       })
-    })
+      if (!response.ok) sessions.invalidate(sessionKey)
+      return response
+    }, request.signal)
   }
 
   return handleStreaming({
@@ -159,6 +199,7 @@ export async function handleChatCompletions(
     messages,
     allowedTools,
     tools,
+    requireTool,
     completionId,
     created,
     signal: request.signal,
@@ -191,29 +232,39 @@ async function generate({
   conversationId,
   prompt,
   tools,
+  requireTool = false,
   allowedTools,
   signal,
   sink,
   retryDelayMs = DEFAULT_RETRY_DELAY_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
 }) {
-  const validate = (name, args) => validateCall(name, args, tools)
+  const validate = (name, args) => {
+    const checked = validateCall(name, args, tools)
+    if (!checked.ok) return checked
+    const schema = tools.find(t => t?.function?.name === checked.name)?.function?.parameters
+    const error = argumentError(checked.args, schema)
+    return error ? { ok: false, error } : checked
+  }
   const hasTools = tools.length > 0
 
   const pass = async (convId, text) => {
     const interceptor = new StreamInterceptor({
       allowedTools: allowedTools.size > 0 ? allowedTools : null,
       validate: hasTools ? validate : null,
+      parseTools: hasTools,
       gateChars: 120,
     })
     let session = convId
     let calls = 0
     let content = ""
     let thoughtAcc = ""
+    const pending = []
     const apply = (out) => {
-      if (out.thought) { thoughtAcc += out.thought; sink.thought(out.thought) }
-      if (out.text) { content += out.text; sink.text(out.text) }
-      if (out.toolCalls.length > 0) { calls += out.toolCalls.length; sink.calls(out.toolCalls) }
+      if (requireTool) pending.push(out)
+      if (out.thought) { thoughtAcc += out.thought; if (!requireTool) sink.thought(out.thought) }
+      if (out.text) { content += out.text; if (!requireTool) sink.text(out.text) }
+      if (out.toolCalls.length > 0) { calls += out.toolCalls.length; if (!requireTool) sink.calls(out.toolCalls) }
     }
     for await (const { text: chunk, sessionName } of client.sendStream(convId, text, {
       signal,
@@ -223,27 +274,18 @@ async function generate({
       apply(interceptor.feedWithGate(chunk, isRefusalText))
     }
     apply(interceptor.finish())
-    // Gemini web replies often look like "**Header**\nanswer" with no blank line; the thought
-    // heuristic then swallows the whole reply. If nothing else came out, the "thought" IS the reply.
-    if (calls === 0 && !content.trim() && thoughtAcc.trim()) {
-      const promoted = new StreamInterceptor({
-        allowedTools: allowedTools.size > 0 ? allowedTools : null,
-        validate: hasTools ? validate : null,
-        noThought: true,
-      })
-      const body = thoughtAcc.replace(/^\s*\*\*.+?\*\*\s*\n+/s, "")
-      const a = promoted.feed(body)
-      const b = promoted.finish()
-      apply({ thought: "", text: a.text + b.text, toolCalls: [...a.toolCalls, ...b.toolCalls] })
-      interceptor.rejected.push(...promoted.rejected)
+    if (requireTool && calls > 0) {
+      for (const out of pending) {
+        if (out.thought) sink.thought(out.thought)
+        if (out.text) sink.text(out.text)
+        if (out.toolCalls.length) sink.calls(out.toolCalls)
+      }
     }
     debugDump("pass", {
       promptChars: text.length,
       toolCount: tools.length,
-      toolNames: tools.map((t) => t?.function?.name),
-      rawReply: interceptor.raw,
       calls,
-      rejected: interceptor.rejected,
+      rejectedCount: interceptor.rejected.length,
     })
     return { session, calls, content, rejected: interceptor.rejected }
   }
@@ -253,8 +295,9 @@ async function generate({
       try {
         return await pass(convId, text)
       } catch (err) {
-        if (attempt < maxRetries && isRetryableError(err) && !sink.started()) {
-          await sleep(retryDelayMs * (attempt + 1), signal)
+        if (attempt < maxRetries && isRetryableError(err) && !sink.started() &&
+            !(err?.retryAfterMs > 60000)) {
+          await sleep(Math.max(retryDelayMs * (attempt + 1), err?.retryAfterMs || 0), signal)
           continue
         }
         throw err
@@ -263,27 +306,18 @@ async function generate({
   }
 
   let session = conversationId
-  let result
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      result = await runPassWithRetry(
-        attempt === 1 ? conversationId : "",
-        attempt === 1 ? prompt : sanitizeSafetyText(prompt)
-      )
-      break
-    } catch (err) {
-      if (err instanceof RefusalDetected && attempt === 1 && !sink.started()) continue
-      throw err
-    }
-  }
+  const result = await runPassWithRetry(conversationId, prompt)
   session = result.session || session
 
-  if (hasTools && result.calls === 0 && (result.rejected.length > 0 || !result.content.trim())) {
-    const second = await runPassWithRetry(session, repairPrompt(result.rejected))
+  if (hasTools && result.calls === 0 && (requireTool || result.rejected.length > 0 || !result.content.trim())) {
+    const second = await runPassWithRetry(session, repairPrompt(requireTool ? ["a tool call is required"] : result.rejected))
     session = second.session || session
+    if (requireTool && second.calls === 0) {
+      throw Object.assign(new Error("Required tool call was not returned"), { status: 502 })
+    }
     if (second.calls === 0 && !second.content.trim()) {
       const reasons = [...result.rejected, ...second.rejected]
-      sink.text(`${NO_CALL_ERROR}${reasons.length ? `: ${reasons.join("; ")}` : " (empty reply)"}. Set GE_DEBUG=1 to capture the raw reply]`)
+      sink.text(`${NO_CALL_ERROR}${reasons.length ? `: ${reasons.join("; ")}` : " (empty reply)"}. Set GE_DEBUG=1 for diagnostic counts]`)
     }
   }
   return session
@@ -299,7 +333,7 @@ function buildAssistantMessage(text, thought, calls) {
 
 async function handleNonStreaming({
   client, sessions, sessionKey, conversationId, prompt, modelId, messages,
-  allowedTools, tools, completionId, created, signal, retryDelayMs, maxRetries,
+  allowedTools, tools, requireTool, completionId, created, signal, retryDelayMs, maxRetries,
 }) {
   let text = ""
   let thought = ""
@@ -307,7 +341,7 @@ async function handleNonStreaming({
   let session
   try {
     session = await generate({
-      client, conversationId, prompt, tools, allowedTools, signal, retryDelayMs, maxRetries,
+      client, conversationId, prompt, tools, requireTool, allowedTools, signal, retryDelayMs, maxRetries,
       sink: {
         thought: (s) => { thought += s },
         text: (s) => { text += s },
@@ -341,10 +375,17 @@ async function handleNonStreaming({
 
 function handleStreaming({
   client, sessions, queue, sessionKey, modelId, messages,
-  allowedTools, tools, completionId, created, signal, heartbeatMs, retryDelayMs, maxRetries,
+  allowedTools, tools, requireTool, completionId, created, signal, heartbeatMs, retryDelayMs, maxRetries,
 }) {
   const encoder = new TextEncoder()
+  const cancellation = new AbortController()
+  const workSignal = AbortSignal.any([signal, cancellation.signal].filter(Boolean))
+  let canceled = false
   const stream = new ReadableStream({
+    cancel(reason) {
+      canceled = true
+      cancellation.abort(reason)
+    },
     async start(controller) {
       const sendDelta = (delta, finishReason = null) => {
         controller.enqueue(encoder.encode(formatSseEvent({
@@ -368,17 +409,21 @@ function handleStreaming({
         : null
       try {
         await queue.run(sessionKey, async () => {
+          workSignal.throwIfAborted()
           const prepared = sessions.prepare(sessionKey, messages, modelId)
           const prompt = prepared.isBootstrap
             ? bootstrapPrompt(messages, tools)
             : deltaPrompt(prepared.tailMessages, tools)
-          const session = await generate({
+          let session
+          try {
+            session = await generate({
             client,
             conversationId: prepared.conversationId || "",
             prompt,
             tools,
+            requireTool,
             allowedTools,
-            signal,
+            signal: workSignal,
             retryDelayMs,
             maxRetries,
             sink: {
@@ -387,7 +432,12 @@ function handleStreaming({
               calls: (c) => { ensureRole(); calls.push(...c); sendDelta({ tool_calls: c }) },
               started: () => roleSent,
             },
-          })
+            })
+            workSignal.throwIfAborted()
+          } catch (err) {
+            sessions.invalidate(sessionKey)
+            throw err
+          }
           ensureRole()
           sendDelta({}, calls.length > 0 ? "tool_calls" : "stop")
           const completionText = `${thought}${text}${calls.length ? JSON.stringify(calls) : ""}`
@@ -406,15 +456,16 @@ function handleStreaming({
               responseMessage: buildAssistantMessage(text, thought, calls),
             })
           }
-        })
+        }, workSignal)
       } catch (err) {
-        ensureRole()
-        sendDelta({ content: `\n[gemini-enterprise error: ${String(err?.message || err)}]` })
-        sendDelta({}, "stop")
+        if (canceled || workSignal.aborted) return
+        controller.enqueue(encoder.encode(formatSseEvent({
+          error: { message: String(err?.message || err), type: "upstream_error", status: err?.status || 502 },
+        })))
         controller.enqueue(encoder.encode("data: [DONE]\n\n"))
       } finally {
         if (heartbeat) clearInterval(heartbeat)
-        controller.close()
+        if (!canceled) controller.close()
       }
     },
   })
