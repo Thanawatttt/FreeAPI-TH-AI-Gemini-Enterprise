@@ -31,11 +31,41 @@ const MODEL_PREFIXES = [
 /** @type {ModelSpec[]} */
 export const GEMINI_ENTERPRISE_MODELS = [
   {
+    id: "gemini-4-carbon",
+    displayName: "Gemini 4 Carbon",
+    description:
+      "Gemini 4 Carbon: Strongest reasoning model for complex software engineering and multimodal knowledge work",
+    thinkingLevels: ["low", "medium", "high"],
+    defaultThinkingLevel: "high",
+    contextLimit: 1048576,
+    outputLimit: 65536,
+  },
+  {
+    id: "gemini-4-neon",
+    displayName: "Gemini 4 Neon",
+    description:
+      "Gemini 4 Neon: Balanced frontier intelligence and speed with extended thinking",
+    thinkingLevels: ["low", "medium", "high", "max"],
+    defaultThinkingLevel: "medium",
+    contextLimit: 1048576,
+    outputLimit: 65536,
+  },
+  {
+    id: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
+    description:
+      "Gemini 4 Hydrogen: Fast agentic execution with low latency and extended thinking",
+    thinkingLevels: ["low", "medium", "high", "max"],
+    defaultThinkingLevel: "medium",
+    contextLimit: 1048576,
+    outputLimit: 65536,
+  },
+  {
     id: "gemini-4-argon",
     displayName: "Gemini 4 Argon",
     description:
-      "Gemini Enterprise Flagship: High reasoning & multi-step agentic workflows",
-    thinkingLevels: ["low", "medium", "high", "max"],
+      "Gemini 4 Argon: High-speed, cost-efficient reasoning & multi-step agentic workflows",
+    thinkingLevels: ["low", "medium", "high"],
     defaultThinkingLevel: "high",
     contextLimit: 1048576,
     outputLimit: 65536,

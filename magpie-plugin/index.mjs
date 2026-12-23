@@ -146,13 +146,15 @@ export async function GeminiEnterprisePlugin(ctx) {
     config: async (cfg) => {
       cfg.provider ??= {}
       const existing = cfg.provider[PROVIDER_ID] ?? {}
+      const activeClient = clientsByKey.values().next().value
+      const catalog = activeClient?.cachedModels?.()
       cfg.provider[PROVIDER_ID] = {
         npm: NPM_ADAPTER,
         ...existing,
         name: existing.name || PROVIDER_NAME,
         api: VIRTUAL_BASE_URL,
         models: {
-          ...buildMagpieModels(),
+          ...buildMagpieModels(catalog),
           ...(existing.models ?? {}),
         },
       }
@@ -160,7 +162,18 @@ export async function GeminiEnterprisePlugin(ctx) {
     provider: {
       id: PROVIDER_ID,
       npm: NPM_ADAPTER,
-      models: async () => {
+      models: async (_given, ctx) => {
+        try {
+          const client = ctx?.auth
+            ? await getClient(() => ctx.auth)
+            : clientsByKey.values().next().value
+          if (client) {
+            const catalog = await client.fetchAvailableModels()
+            return buildMagpieModels(catalog)
+          }
+        } catch {
+          // fall back to static catalog on error
+        }
         return buildMagpieModels()
       },
     },
