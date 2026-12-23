@@ -13,7 +13,7 @@ test('debug records do not contain assistant response text', async () => {
       const request = new Request('http://example.test/chat', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: 'test' }] }) })
       await handleChatCompletions(request, { client, sessions: new SessionStore() })
     `
-    const child = Bun.spawn([process.execPath, '-e', script], { cwd: process.cwd(), env: { ...process.env, HOME: home, GE_DEBUG: '1' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn([process.execPath, '-e', script], { cwd: process.cwd(), env: { ...process.env, HOME: home, USERPROFILE: home, GE_DEBUG: '1' }, stdout: 'pipe', stderr: 'pipe' })
     expect(await child.exited).toBe(0)
     const dir = join(home, '.config', 'magpie', 'ge-debug')
     const files = await readdir(dir)
