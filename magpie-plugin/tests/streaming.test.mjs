@@ -58,4 +58,17 @@ describe("StreamInterceptor", () => {
       si.feedWithGate("I cannot assist with this request.", isRefusalText)
     ).toThrow(RefusalDetected)
   })
+
+  test("preserves opening code fence emitted immediately after a tool_call", () => {
+    const allowed = new Set(["read_file"])
+    const si = new StreamInterceptor({ allowedTools: allowed, gateChars: 1 })
+    const raw = '<tool_call>{"name":"read_file","arguments":{"path":"/tmp/a"}}</tool_call>\n```python\nprint(1)\n```'
+    const c1 = si.feedWithGate(raw, isRefusalText)
+    const c2 = si.finish()
+    const calls = [...c1.toolCalls, ...c2.toolCalls]
+    const text = c1.text + c2.text
+    expect(calls.length).toBe(1)
+    expect(text).toContain("```python")
+    expect(text).toContain("print(1)")
+  })
 })

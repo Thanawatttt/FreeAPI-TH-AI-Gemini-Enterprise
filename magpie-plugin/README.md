@@ -49,10 +49,16 @@ magpie plugin login gemini-enterprise api
 
 Provider prefixes handled by `normalizeModelId()`: `freeapi-th-ai-gemini-enterprise/`, `freeapi/`, `th-ai/`, `gemini-enterprise/`, `aipass-gemini-enterprise/`, `gemini/`, `aipass/`.
 
+## Environment Variables
+
+- `AIPASS_BROWSER_PATH` — Override the Chromium executable path used by `magpie plugin login gemini-enterprise`
+- `AIPASS_BROWSER_APP` — Override the browser application/binary name (e.g., `Arc`, `Brave Browser`, `chrome.exe`)
+- `GE_DEBUG=1` — Enable privacy-safe debug logs (counts only, no raw response text) under `~/.config/magpie/`
+
 ## Development & Tests
 
 ```bash
 cd magpie-plugin && bun test
 ```
 
-Latest verified suite: **127 pass, 0 fail** across 28 test files. Synthetic before/after benchmarks are stored under [`reports/performance-2026-12-23/`](reports/performance-2026-12-23/report.md).
+Latest verified suite: **133 pass, 0 fail** across 28 test files. Synthetic before/after benchmarks are stored under [`reports/performance-2026-12-23/`](reports/performance-2026-12-23/report.md).

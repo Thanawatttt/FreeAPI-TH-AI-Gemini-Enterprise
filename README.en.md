@@ -1,8 +1,11 @@
 # FreeAPI-TH-AI-Gemini-Enterprise
 
 <p align="center">
+  <a href="https://github.com/newbiexM/FreeAPI-TH-AI-Gemini-Enterprise/actions/workflows/test.yml">
+    <img src="https://github.com/newbiexM/FreeAPI-TH-AI-Gemini-Enterprise/actions/workflows/test.yml/badge.svg" alt="CI Status" />
+  </a>
   <img src="https://img.shields.io/badge/Runtime-Bun%201.3%2B%20(Native%20ESM)-f9f1e1?style=for-the-badge&logo=bun&logoColor=black" alt="Bun Runtime" />
-  <img src="https://img.shields.io/badge/Magpie%20Tests-127%20Passed-success?style=for-the-badge" alt="Magpie Tests" />
+  <img src="https://img.shields.io/badge/Magpie%20Tests-133%20Passed-success?style=for-the-badge" alt="Magpie Tests" />
   <img src="https://img.shields.io/badge/Protocol-OpenAI%20SSE-orange?style=for-the-badge" alt="Protocol" />
   <img src="https://img.shields.io/badge/Auth-Browser%20%2F%20Keychain%20%2F%20Paste-blue?style=for-the-badge" alt="Auth" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
@@ -15,6 +18,15 @@
 <p align="center">
   Native <b>Magpie / OpenCode</b> provider plugin for <b>Google Gemini Enterprise (TH-AI Passport)</b>.<br>
   Connects directly to Google Discovery Engine using Web Standard APIs — <b>no local Python daemon required</b>.
+</p>
+
+<p align="center">
+  <a href="#-quick-start-magpie-plugin">Quick Start</a> •
+  <a href="#-model-matrix">Model Matrix</a> •
+  <a href="#%EF%B8%8F-configuration--environment-variables">Configuration</a> •
+  <a href="#%EF%B8%8F-current-architecture-magpie-plugin">Architecture</a> •
+  <a href="#-troubleshooting">Troubleshooting</a> •
+  <a href="#-testing--verification">Testing</a>
 </p>
 
 > The Magpie plugin in [`magpie-plugin/`](magpie-plugin/) is the primary project. It runs on Bun and needs no Python dependencies.
@@ -58,7 +70,7 @@ magpie plugin login gemini-enterprise api
   magpie <agent> gemini-enterprise/gemini-4-argon  # e.g. magpie claude gemini-enterprise/gemini-4-argon
   ```
 
-Chrome, Brave, Edge, Chromium, Arc, Vivaldi, and Opera are detected on macOS, Linux, and Windows. Set `AIPASS_BROWSER_PATH` or `AIPASS_BROWSER_APP` to select a browser. If no Chromium browser is found, the installer opens the system default browser and shows how to paste Cookie/cURL credentials with `magpie plugin login gemini-enterprise api`. See [`magpie-plugin/README.md`](magpie-plugin/README.md) for details.
+Chrome, Brave, Edge, Chromium, Arc, Vivaldi, and Opera are detected on macOS, Linux, and Windows. If no Chromium browser is found, the installer opens the system default browser and shows how to paste Cookie/cURL credentials with `magpie plugin login gemini-enterprise api`. See [`magpie-plugin/README.md`](magpie-plugin/README.md) for details.
 
 ---
 
@@ -78,6 +90,16 @@ Supported prefixes stripped by `normalizeModelId()`: `freeapi-th-ai-gemini-enter
 | `gemini-3.1-pro-preview` | **Gemini 3.1 Pro Preview** | `low`, `medium`, `high`, `max` | 1,048,576 |
 
 Dynamic models enabled on the authenticated TH-AI Passport portal are discovered via `fetchAvailableModels()` and merged with the built-in catalog.
+
+---
+
+## ⚙️ Configuration & Environment Variables
+
+| Env Var | Default | Description |
+| :--- | :---: | :--- |
+| `AIPASS_BROWSER_PATH` | *(Auto-detected)* | Override the Chromium executable path (e.g., `/usr/bin/google-chrome` or `C:\...\chrome.exe`) |
+| `AIPASS_BROWSER_APP` | *(Auto-detected)* | Override the browser application/binary name (e.g., `Arc`, `Brave Browser`, `chrome.exe`) |
+| `GE_DEBUG` | Unset | Set to `1` to write privacy-safe debug metadata (counts only, no raw response text) under `~/.config/magpie/` |
 
 ---
 
@@ -122,6 +144,27 @@ flowchart TD
     CLIENT --> ASSIST
 ```
 
+### 🛠️ Project Structure
+
+```text
+magpie-plugin/
+├── index.mjs                 # Magpie plugin entry point & generation-scoped SessionStore manager
+├── bin/install.mjs           # Idempotent installer updating ~/.config/magpie/plugins.json
+├── src/
+│   ├── auth.mjs              # Cookie / cURL / JSON credential parser & macOS Keychain reader
+│   ├── auth-flow.mjs         # Cross-platform Chromium detection & CDP/session verification flow
+│   ├── discovery-engine.mjs  # Direct Google Discovery Engine client (JWT, Session, Stream)
+│   ├── openai.mjs            # OpenAI Chat Completions adapter (SSE / JSON, retry & abort handling)
+│   ├── models.mjs            # Model catalog, prefix normalization & background discovery
+│   ├── prompting.mjs         # Prompt framing, tool-output pruning & policy sanitization
+│   ├── sessions.mjs          # LRU prefix-fingerprint cache for conversation reuse
+│   ├── queue.mjs             # Per-session FIFO queue with AbortSignal support
+│   ├── streaming.mjs         # StreamInterceptor splitting thought, content & tool_calls
+│   ├── tool-catalog.mjs      # Compact tool schema rendering & call validation
+│   └── debug.mjs             # Privacy-safe debug logger (active when GE_DEBUG=1)
+└── tests/                    # Automated test suite (28 files, 133 tests)
+```
+
 ---
 
 ## ✨ Key Capabilities & Reliability Hardening
@@ -130,17 +173,28 @@ flowchart TD
 - **Generation-Scoped Auth & Cache Isolation**:
   - `updateAuth()` preserves JWT and model caches when equivalent credentials are supplied (including reordered cookie keys).
   - Real credential changes increment `_generation`, drop old caches/in-flight requests, and isolate `SessionStore` per `(client, generation)` via `WeakMap`.
-  - 401 refresh/retry paths in `_loadModels`, `_loadJwt`, `createConversation`, and `sendStream` verify `generation === this._generation` so a stale 401 from Account A cannot overwrite Account B or retry under Account B's credentials.
+  - 401 refresh/retry paths in `_loadModels`, `_loadJwt`, `createConversation`, and `sendStream` verify and sync `generation` so stale 401s cannot cross accounts while valid retries succeed cleanly.
 - **Single-Flight Concurrency & Non-Blocking Catalog**:
   - Concurrent JWT and catalog requests share one upstream call; aborting one waiter does not cancel other waiters.
   - Known models (via shared `normalizeModelId()` / `MODEL_PREFIXES`) serve immediately without blocking response headers on catalog discovery, triggering background refresh when stale.
 - **Safe Streaming & Tool Parsing (`gateChars: 120`)**:
   - `no tools` or `tool_choice: "none"` disables tool parsing completely (`parseTools: false`).
-  - Incremental line-anchored code masking keeps fenced (` ``` ` / `~~~`, including nested fences) and matched inline code examples literal without leaking thought-block backticks or letting unmatched backticks suppress real tool calls.
+  - Incremental line-anchored code masking keeps fenced (` ``` ` / `~~~`, including nested fences) and matched inline code examples literal without leaking thought-block backticks or stripping opening fences emitted after `<tool_call>`.
   - `StreamInterceptor` separates explicit `<thought>`/`<think>`/`<reasoning>` blocks from ordinary Markdown headings without duplicating content into `reasoning_content`.
-  - `sendStream()` clears its header timeout once response headers arrive so legitimate long streams keep running while caller aborts remain active.
+  - `sendStream()` clears its header timeout once response headers arrive, and canceling a stream preserves existing session context.
 - **Enterprise Tools Preserved**: `toolsSpec` (`serverTools`) remains enabled by default for Discovery Engine data stores and tool registry access.
 - **Privacy-Safe Debugging**: `debugDump` logs counts only (no raw assistant response text), and `RefusalDetected` scrubs raw text from error messages.
+
+---
+
+## 🩺 Troubleshooting
+
+| Symptom | Likely Cause | Fix |
+| :--- | :--- | :--- |
+| **`magpie plugin login` does not launch browser** | Chromium browser not found in default paths | Set `AIPASS_BROWSER_PATH` or `AIPASS_BROWSER_APP` and retry, or use `magpie plugin login gemini-enterprise api` to paste Cookie/cURL |
+| **`401` / expired session error** | TH-AI Passport cookie expired and auto-refresh failed | Re-run `magpie plugin login gemini-enterprise` to sync a fresh session |
+| **Plugin not visible after running `install.mjs`** | Magpie host needs a reload | Restart Magpie and verify with `magpie plugin list --json` |
+| **Need detailed request diagnostics** | Inspecting payload sizes or tool counts | Run Magpie with `GE_DEBUG=1` for privacy-safe debug logs |
 
 ---
 
@@ -158,8 +212,6 @@ Measured with 50 samples (20 samples for prewarm/first-turn), after 20 warmup ro
 
 Concurrent catalog: 4 callers shared one upstream request before and after, preserving single-flight behavior.
 
-Raw JSON: `/tmp/magpie-bench-before.json` and `/tmp/magpie-bench-after.json` from this session.
-
 ---
 
 ## 🧪 Testing & Verification
@@ -169,7 +221,7 @@ cd magpie-plugin
 bun test
 ```
 
-Latest verified suite: **127 pass, 0 fail** across 28 test files.
+Latest verified suite: **133 pass, 0 fail** across 28 test files.
 
 To reproduce the synthetic benchmarks from the Git root:
 
@@ -179,6 +231,7 @@ git archive f851547 magpie-plugin | tar -x -C /tmp/magpie-baseline
 (cd magpie-plugin && bun scripts/benchmark.mjs /tmp/magpie-baseline/magpie-plugin 50)
 (cd magpie-plugin && bun scripts/benchmark.mjs . 50)
 ```
+
 ---
 
 ## 🙏 Acknowledgements & Attribution

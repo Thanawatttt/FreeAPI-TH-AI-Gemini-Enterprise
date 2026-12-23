@@ -319,7 +319,10 @@ export class DiscoveryEngineClient {
         })
 
         if (resp.status === 401) {
-          if (attempt === 1 && generation === this._generation && (await this._tryRefresh(generation))) continue
+          if (attempt === 1 && generation === this._generation && (await this._tryRefresh(generation))) {
+            generation = this._generation
+            continue
+          }
         }
 
         if (!resp.ok) {
@@ -337,6 +340,7 @@ export class DiscoveryEngineClient {
         return merged
       } catch (err) {
         if (attempt === 1 && err.status !== 403 && isAuthErrorMessage(err.message) && generation === this._generation && (await this._tryRefresh(generation))) {
+          generation = this._generation
           continue
         }
         // On failure, fall back to static list
@@ -391,6 +395,7 @@ export class DiscoveryEngineClient {
           { status: resp.status, retryAfterMs: retryAfterMs(resp) }
         )
         if (attempt === 1 && resp.status !== 403 && isAuthErrorMessage(err.message) && generation === this._generation && (await this._tryRefresh(generation))) {
+          generation = this._generation
           continue
         }
         throw err
@@ -413,6 +418,7 @@ export class DiscoveryEngineClient {
           `Failed to obtain XSRF token or keyId: ${msg}`
         )
         if (attempt === 1 && isAuthErrorMessage(msg) && generation === this._generation && (await this._tryRefresh(generation))) {
+          generation = this._generation
           continue
         }
         throw err
@@ -432,7 +438,7 @@ export class DiscoveryEngineClient {
    * @returns {Promise<string>}
    */
   async createConversation(signal) {
-    const generation = this._generation
+    let generation = this._generation
     for (let attempt = 1; attempt <= 2; attempt++) {
       const jwt = await this.getJwt(signal)
       if (generation !== this._generation) throw new ProtocolError("Auth changed mid-request", { status: 401 })
@@ -466,7 +472,10 @@ export class DiscoveryEngineClient {
         )
         if (attempt === 1 && resp.status === 401 && generation === this._generation) {
           this._cachedJwt = null
-          if (await this._tryRefresh(generation)) continue
+          if (await this._tryRefresh(generation)) {
+            generation = this._generation
+            continue
+          }
         }
         throw err
       }
@@ -534,7 +543,7 @@ export class DiscoveryEngineClient {
   }
 
   async *sendStream(conversationId, prompt, opts = {}) {
-    const generation = this._generation
+    let generation = this._generation
     let sessionName = conversationId
     let usedWarm = false
     let resp = null
@@ -619,6 +628,7 @@ export class DiscoveryEngineClient {
         if (attempt === 1 && res.status === 401 && generation === this._generation) {
           this._cachedJwt = null
           if (await this._tryRefresh(generation)) {
+            generation = this._generation
             sessionName = ""
             continue
           }

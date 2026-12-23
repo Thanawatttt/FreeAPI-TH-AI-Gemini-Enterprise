@@ -463,7 +463,9 @@ function handleStreaming({
             })
             workSignal.throwIfAborted()
           } catch (err) {
-            sessions.invalidate(sessionKey)
+            if (!canceled && !workSignal.aborted) {
+              sessions.invalidate(sessionKey)
+            }
             throw err
           }
           ensureRole()

@@ -195,4 +195,83 @@ describe("discovery-engine", () => {
     expect(xsrfCalls).toBe(xsrfBefore)
     expect(sessionCalls).toBe(sessionBefore)
   })
+
+  test("sendStream retries with refreshed auth after 401 without throwing Auth changed mid-request", async () => {
+    let streamAttempt = 0
+    const mockFetch = async (url, init) => {
+      const s = String(url)
+      if (s.includes("/auth/getoxsrf")) {
+        return new Response(JSON.stringify({ xsrfToken: "c2VjcmV0", keyId: "k1" }), { status: 200 })
+      }
+      if (s.includes("widgetCreateSession")) {
+        return new Response(JSON.stringify({ session: { name: "collections/c/sessions/s-new" } }), { status: 200 })
+      }
+      if (s.includes("widgetStreamAssist")) {
+        streamAttempt++
+        if (streamAttempt === 1) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        return new Response(
+          JSON.stringify([{ streamAssistResponse: { answer: { replies: [{ groundedContent: { content: { text: "recovered" } } }] } } }]),
+          { status: 200 }
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const client = new DiscoveryEngineClient({
+      auth: { cookies: { "__Secure-C_SES": "old" }, csesidx: "1", tenant_id: "t" },
+      refreshAuth: async () => ({ cookies: { "__Secure-C_SES": "fresh" }, csesidx: "1", tenant_id: "t" }),
+      fetchImpl: mockFetch,
+    })
+    const out = []
+    for await (const chunk of client.sendStream("", "hi")) out.push(chunk.text)
+    expect(out.join("")).toBe("recovered")
+    expect(streamAttempt).toBe(2)
+  })
+
+  test("createConversation retries with refreshed auth after 401", async () => {
+    let sessionAttempt = 0
+    const mockFetch = async (url) => {
+      const s = String(url)
+      if (s.includes("/auth/getoxsrf")) {
+        return new Response(JSON.stringify({ xsrfToken: "c2VjcmV0", keyId: "k1" }), { status: 200 })
+      }
+      if (s.includes("widgetCreateSession")) {
+        sessionAttempt++
+        if (sessionAttempt === 1) return new Response("unauthorized", { status: 401 })
+        return new Response(JSON.stringify({ session: { name: "collections/c/sessions/s2" } }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const client = new DiscoveryEngineClient({
+      auth: { cookies: { "__Secure-C_SES": "old" }, csesidx: "1", tenant_id: "t" },
+      refreshAuth: async () => ({ cookies: { "__Secure-C_SES": "fresh" }, csesidx: "1", tenant_id: "t" }),
+      fetchImpl: mockFetch,
+    })
+    const sessionName = await client.createConversation()
+    expect(sessionName).toBe("collections/c/sessions/s2")
+    expect(sessionAttempt).toBe(2)
+  })
+
+  test("getJwt caches JWT after 401 refresh", async () => {
+    let xsrfAttempt = 0
+    const mockFetch = async (url) => {
+      const s = String(url)
+      if (s.includes("/auth/getoxsrf")) {
+        xsrfAttempt++
+        if (xsrfAttempt === 1) return new Response("unauthorized", { status: 401 })
+        return new Response(JSON.stringify({ xsrfToken: "c2VjcmV0", keyId: "k1" }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const client = new DiscoveryEngineClient({
+      auth: { cookies: { "__Secure-C_SES": "old" }, csesidx: "1", tenant_id: "t" },
+      refreshAuth: async () => ({ cookies: { "__Secure-C_SES": "fresh" }, csesidx: "1", tenant_id: "t" }),
+      fetchImpl: mockFetch,
+    })
+    const jwt1 = await client.getJwt()
+    const jwt2 = await client.getJwt()
+    expect(jwt1).toBe(jwt2)
+    expect(xsrfAttempt).toBe(2)
+  })
 })

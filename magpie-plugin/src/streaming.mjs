@@ -593,10 +593,16 @@ export class StreamInterceptor {
         if (this._buffer.slice(this._offset).startsWith("```")) {
           const endLine = this._buffer.indexOf("\n", this._offset)
           if (endLine >= 0) {
-            this._offset = endLine + 1
+            const line = this._buffer.slice(this._offset, endLine)
+            if (/^```[ \t\r]*$/.test(line)) {
+              this._offset = endLine + 1
+            }
           } else if (final) {
-            this._offset = this._buffer.length
-          } else {
+            const line = this._buffer.slice(this._offset)
+            if (/^```[ \t\r]*$/.test(line)) {
+              this._offset = this._buffer.length
+            }
+          } else if (/^```[ \t\r]*$/.test(this._buffer.slice(this._offset))) {
             break
           }
         }
