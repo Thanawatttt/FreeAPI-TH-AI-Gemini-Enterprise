@@ -234,8 +234,8 @@ export class DiscoveryEngineClient {
       oldKeys.length === Object.keys(newCookies).length &&
       oldKeys.every((key) => Object.hasOwn(newCookies, key) && oldCookies[key] === newCookies[key])
     this.auth = next
-    if (next.csesidx) this.csesidx = next.csesidx
-    if (next.tenant_id) this.tenantId = next.tenant_id
+    this.csesidx = next.csesidx || DEFAULT_CSESIDX
+    this.tenantId = next.tenant_id || DEFAULT_TENANT_ID
     if (unchanged) return
     this._generation++
     this._modelsFlight = null
@@ -251,7 +251,7 @@ export class DiscoveryEngineClient {
     try {
       const refreshed = await this.refreshAuth()
       if (expectedGeneration !== this._generation) return false
-      if (refreshed) {
+      if (refreshed && (refreshed.csesidx || DEFAULT_CSESIDX)) {
         this.updateAuth(refreshed)
         return true
       }
@@ -300,7 +300,7 @@ export class DiscoveryEngineClient {
 
     const { GEMINI_ENTERPRISE_MODELS, parseModelsFromPortalHtml, mergeModels } = await import("./models.mjs")
     const hasSession = Boolean(this.auth?.cookies && Object.keys(this.auth.cookies).length > 0)
-    if (!hasSession) {
+    if (!hasSession || !this.csesidx) {
       return GEMINI_ENTERPRISE_MODELS
     }
 
@@ -370,6 +370,7 @@ export class DiscoveryEngineClient {
   }
 
   async _loadJwt(generation) {
+    if (!this.csesidx) throw new ProtocolError("Missing session index (csesidx). Sign in again through TH-AI Passport.", { status: 401 })
     const nowMs = Date.now()
     if (this._cachedJwt && nowMs < this._cachedJwt.expMs - 30_000) {
       return this._cachedJwt.token
@@ -389,9 +390,18 @@ export class DiscoveryEngineClient {
       })
 
       if (!resp.ok) {
-        const detail = await resp.text().catch(() => "")
+        const rawError = await resp.text().catch(() => "")
+        let detail = "Authentication failed."
+        try {
+          const { status } = JSON.parse(rawError.replace(/^\)\]\}'/, "").trim())
+          if (status === "INVALID_CSESIDX") detail = "INVALID_CSESIDX: Google rejected the session index."
+          if (status === "EXPIRED_SIGN_IN") detail = "EXPIRED_SIGN_IN: Sign in again through TH-AI Passport."
+          if (status === "MISSING_COOKIES") detail = "MISSING_COOKIES: Incomplete session."
+        } catch {
+          // Never include arbitrary server response bodies in gateway logs.
+        }
         const err = new ProtocolError(
-          `Google Discovery Engine auth returned HTTP ${resp.status}: ${detail.slice(0, 400)}`,
+          `Google Discovery Engine auth returned HTTP ${resp.status}: ${detail}`,
           { status: resp.status, retryAfterMs: retryAfterMs(resp) }
         )
         if (attempt === 1 && resp.status !== 403 && isAuthErrorMessage(err.message) && generation === this._generation && (await this._tryRefresh(generation))) {

@@ -114,6 +114,9 @@ export async function createCdpAuthorization({
   sync = (opts = {}) => syncFromCDP({ fallbackKeychain: opts.fallbackKeychain ?? true }),
   verify = (state) => verifyDiscoveryEngineAuth(state),
   launch = launchLoginBrowser,
+  browserReady = cdpAlive,
+  disconnectMs = 30000,
+  report = (message) => console.error(message),
   pollMs = 2000,
   timeoutMs = 300000,
 } = {}) {
@@ -142,7 +145,7 @@ export async function createCdpAuthorization({
     url: "",
     instructions:
       `${first.error} Opening a browser — sign in to Google there (${AIPASS_GE_OPEN_URL}); ` +
-      "it is detected automatically, nothing to paste.",
+      `Keep the Gemini Enterprise tab open. Waiting up to ${Math.ceil(timeoutMs / 1000)} seconds for verification.`,
     method: "auto",
     callback: async () => {
       let lastError = first.error
@@ -155,14 +158,47 @@ export async function createCdpAuthorization({
           }
         }
       } catch (err) {
-        lastError = `Could not open browser: ${err?.message || err}`
+        return { type: "failed", error: "Could not open the sign-in browser." }
       }
       const deadline = Date.now() + timeoutMs
+      let disconnectedAt = null
+      let previous = ""
+      let nextReport = 0
       do {
         const r = await attempt({ fallbackKeychain: false })
         if (r.state) return succeed(r.state)
-        if (r.error !== "No Google Discovery Engine session found.") lastError = r.error
-        await sleep(pollMs)
+        // Only report known categories, never raw upstream errors or account data.
+        lastError = r.error.startsWith("Missing session index")
+          ? "Missing session index (csesidx). Waiting for the Enterprise page to finish loading."
+          : r.error === "No Google Discovery Engine session found."
+            ? "Waiting for the Gemini Enterprise session in the opened browser."
+            : r.error.includes("EXPIRED_SIGN_IN")
+              ? "EXPIRED_SIGN_IN: The browser session expired."
+              : r.error.includes("INVALID_CSESIDX")
+                ? "INVALID_CSESIDX: Google rejected the session index."
+                : "Session detected but verification has not succeeded."
+        if (r.error === "No Google Discovery Engine session found.") {
+          if (await browserReady()) {
+            disconnectedAt = null
+            lastError = "Browser responding. No usable Enterprise session has been reported to Magpie yet."
+          } else {
+            disconnectedAt ??= Date.now()
+            lastError = "BROWSER_UNREACHABLE: Magpie cannot reach the browser. Signing in again on the website will not fix the connection."
+            if (Date.now() - disconnectedAt >= disconnectMs) {
+              return { type: "failed", error: lastError }
+            }
+          }
+        } else {
+          disconnectedAt = null
+        }
+        const stopAt = disconnectedAt === null ? deadline : Math.min(deadline, disconnectedAt + disconnectMs)
+        const remaining = Math.max(0, stopAt - Date.now())
+        if (previous !== lastError || Date.now() >= nextReport) {
+          report(`[Gemini] ${lastError} (${Math.ceil(remaining / 1000)}s left)`)
+          previous = lastError
+          nextReport = Date.now() + 15000
+        }
+        await sleep(Math.min(pollMs, remaining))
       } while (Date.now() < deadline)
       return { type: "failed", error: `Sign-in not completed in time. Last status: ${lastError}` }
     },

@@ -8,7 +8,7 @@ export const DEFAULT_TENANT_ID =
   "70e36ff1-c0e0-4da7-841e-017ad9c3c4eb"
 
 export const DEFAULT_CSESIDX =
-  process.env.AIPASS_DISCOVERY_ENGINE_CSESIDX || "735410566"
+  process.env.AIPASS_DISCOVERY_ENGINE_CSESIDX || ""
 
 export const KEYCHAIN_SERVICE = "hermes-aipass-auth"
 
@@ -459,6 +459,7 @@ export async function verifyDiscoveryEngineAuth(
     }
   }
   const csesidx = state?.csesidx || DEFAULT_CSESIDX
+  if (!csesidx) return { ok: false, error: "Missing session index (csesidx). Sign in again through TH-AI Passport." }
   const url = `${AUTH_PORTAL_BASE}/auth/getoxsrf?csesidx=${encodeURIComponent(csesidx)}`
   try {
     const resp = await fetchImpl(url, {

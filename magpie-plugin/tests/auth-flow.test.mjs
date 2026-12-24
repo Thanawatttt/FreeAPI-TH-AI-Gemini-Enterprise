@@ -111,3 +111,39 @@ describe("cross-platform browser detection", () => {
     expect(outcome.error).toContain("magpie plugin login gemini-enterprise api")
   })
 })
+
+test("reports missing index, keeps waiting and never logs private details", async () => {
+  const logs = []
+  let count = 0
+  const flow = await createCdpAuthorization({
+    sync: async () => ({ cookies: { SID: "synthetic" } }),
+    verify: async () => ++count < 4 ? { ok: false, error: "Missing session index private-data" } : { ok: true },
+    launch: async () => ({}),
+    report: message => logs.push(message),
+    pollMs: 1,
+  })
+  expect((await flow.callback()).type).toBe("success")
+  expect(logs).toHaveLength(1)
+  expect(logs[0]).toContain("Missing session index")
+  expect(logs[0]).not.toContain("private-data")
+})
+
+test("stops early on browser connection failure", async () => {
+  const flow = await createCdpAuthorization({
+    sync: async () => null, launch: async () => ({}),
+    browserReady: async () => false, disconnectMs: 0,
+  })
+  const out = await flow.callback()
+  expect(out.type).toBe("failed")
+  expect(out.error).toContain("BROWSER_UNREACHABLE")
+})
+
+test("a responding browser without a session is not a connection failure", async () => {
+  const flow = await createCdpAuthorization({
+    sync: async () => null, launch: async () => ({}),
+    browserReady: async () => true, timeoutMs: 0,
+  })
+  const out = await flow.callback()
+  expect(out.type).toBe("failed")
+  expect(out.error).toContain("Browser responding")
+})
