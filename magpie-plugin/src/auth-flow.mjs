@@ -114,6 +114,8 @@ export async function createCdpAuthorization({
   sync = (opts = {}) => syncFromCDP({ fallbackKeychain: opts.fallbackKeychain ?? true }),
   verify = (state) => verifyDiscoveryEngineAuth(state),
   launch = launchLoginBrowser,
+  browserReady = cdpAlive,
+  disconnectMs = 30000,
   report = (message) => console.error(message),
   pollMs = 2000,
   timeoutMs = 300000,
@@ -159,6 +161,7 @@ export async function createCdpAuthorization({
         return { type: "failed", error: "Could not open the sign-in browser." }
       }
       const deadline = Date.now() + timeoutMs
+      let disconnectedAt = null
       let previous = ""
       let nextReport = 0
       do {
@@ -174,7 +177,22 @@ export async function createCdpAuthorization({
               : r.error.includes("INVALID_CSESIDX")
                 ? "INVALID_CSESIDX: Google rejected the session index."
                 : "Session detected but verification has not succeeded."
-        const remaining = Math.max(0, deadline - Date.now())
+        if (r.error === "No Google Discovery Engine session found.") {
+          if (await browserReady()) {
+            disconnectedAt = null
+            lastError = "Browser responding. No usable Enterprise session has been reported to Magpie yet."
+          } else {
+            disconnectedAt ??= Date.now()
+            lastError = "BROWSER_UNREACHABLE: Magpie cannot reach the browser. Signing in again on the website will not fix the connection."
+            if (Date.now() - disconnectedAt >= disconnectMs) {
+              return { type: "failed", error: lastError }
+            }
+          }
+        } else {
+          disconnectedAt = null
+        }
+        const stopAt = disconnectedAt === null ? deadline : Math.min(deadline, disconnectedAt + disconnectMs)
+        const remaining = Math.max(0, stopAt - Date.now())
         if (previous !== lastError || Date.now() >= nextReport) {
           report(`[Gemini] ${lastError} (${Math.ceil(remaining / 1000)}s left)`)
           previous = lastError
